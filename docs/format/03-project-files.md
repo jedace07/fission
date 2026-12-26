@@ -74,6 +74,24 @@ In order:
 9. The event sheet, see section 5
 10. `options`
 
+The thumbnail in the file header is a 64 by 48 bitmap: a `BITMAPINFOHEADER` with 16 bits per pixel, three color masks, and the pixels. `stamp_handle` is the icon that shows the frame in the storyboard.
+
+Of an instance, `parent_type` has the [same values](02-events-and-assets.md#2-frames--events-0x3333) as in games. `flags` has `0x08` for instances that events create, and `parent` is -1 without a parent object.
+
+These options are understood:
+
+| Owner | Id | Content |
+| --- | --- | --- |
+| Application | `0x30` | Third field of the game's `ExtendedHeader`. The compiler sets `0x0280` in it. |
+| Frame | `0x21` | Virtual size: `left`, `top`, `right`, `bottom` as `i32` |
+| Frame | `0x25` | Effect of each layer |
+| Frame | `0x27` | Movement timer: `u32` |
+| Frame | `0x28` | Effect of the frame |
+| Object | `0x2D` | Blend color and coefficient: `u32`, then the shader |
+| Object | `0x39` | Initial flags: `list<variable>`, one for every flag up to the last named or set one |
+
+An effect is `ink_effect: u32`, `blend: u32`, and a shader. A shader is a list with at most one item: `name: text`, then `list<{ name: text, type: u32, value: [u8; 4] }>`.
+
 A `transition` is `module: text`, `name: text`, two four-character ids, `duration_ms`, `flags`, `color`: `u32`, and `parameters: blob`.
 
 ### Objects
@@ -145,11 +163,39 @@ Objects are of kind 2 or 3 here. In a behavior, `OIC0` marks the object that has
 
 ## 7. Compared With the Compiled Game
 
-One sample comes with its game, which was built from a slightly different version. Of the 445 events in the project's frames, 438 decompile to the same text in both. The others were edited between the versions, or print to the debugger. Compiling removes:
+Ten projects come with their games, some of them built from a different version. No game among them is from build 296. Apart from later edits, they differ in this:
 
-- the names of Alterable Values and Strings, and folders and comments
-- actions that print to the debugger
+| Project | Game |
+| --- | --- |
+| Comments, folders, actions that print to the debugger | Removed |
+| Names of Alterable Values, Strings, and Flags | Removed |
+| Names of groups | Often only the first letter |
+| Names of fast loops | Replaced by numbers in some games |
+| Global events and behaviors | Merged into the events of the frames |
+| Company, version, description | Not in the game's data |
+| Objects are copied into every frame | One list for all frames |
+| Numbers of objects are local to an event sheet | Handles, and qualifiers with the top bit set |
+| Child events are marked by flag `0x8000` and end with `(-1, -42)` | Also have action `(-1, 43)` and condition `(-1, -43)` |
+| Every parameter has its full size | Unused bytes at the end are cut off |
 
-The sample has no behaviors, so what compiling does to those is not verified.
+The second half of an event's header is `line_height: i16` (32 for groups), `depth: i16`, `index + 1`, and `index`. The depth counts the groups and blocks of child events around the event.
 
 Projects refer to extensions but don't contain them, so `fission mfa events` takes a folder of `.mfx` files for their names.
+
+## 8. Reconstructing a Project
+
+`fission mfa build` goes the other way and turns a game into a project. It undoes everything that the compiler does to [events](02-events-and-assets.md#constant-operands-stored-inline-build--296), so that they only use the actions and conditions of the editor. What the game does not have is left empty or gets a default, and the command lists it.
+
+This was checked as follows, on ten pairs and on 44 games:
+
+- The rebuilt projects were compared with the originals field by field. What differs is what the table above lists, edits between the versions, and settings that only matter to the editor.
+- The events of the 44 rebuilt projects decompile to the same text as those of their games. The exceptions are effects whose shader has no name in the game, and names that were lost.
+
+Known gaps:
+
+- **Nobody has opened a rebuilt project in the editor yet.** The checks above only show that it is consistent with what is known about the format.
+- Option `0x38` of the application holds a value that starts with `ACHK` and depends on the serial number of the editor. Rebuilt projects don't have it.
+- Some display and graphic flags, and all flags of frames, have default values.
+- Counters with number formatting lose it, and sub-applications lose the name of their file.
+- "Pick one at random" conditions can be merged with tests of the same object. Which of them came first is unknown, so the tests are put first.
+- Object types 4 and 8 are left out. ANSI games are not supported.

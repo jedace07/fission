@@ -10,11 +10,12 @@ Clean-room binary layout notes verified across Clickteam Fusion 2.5 and 2.5+ bui
   - `0x4444` (`ObjectInfoHeader`, 16 bytes): `handle: u16`, `object_type: i16`, `flags: u16`, `reserved: u16`, `ink_effect: u32`, `ink_effect_param: u32`.
   - `0x4445` (`ObjectInfoName`): NUL-terminated UTF-16LE/ANSI string.
   - `0x4446` (`ObjectCommon`): object-specific properties, qualifiers, alterable values/strings, counter/paragraph defaults.
+  - `0x4448`: the object's shader, as in `ObjectShaders` below but without the size.
 
 ### Fusion 2.5+ Split Object Tables (`0x2253`–`0x2257`)
 - `0x2253` (`ObjectHeaders`): packed array of 16-byte `ObjectInfoHeader` structs.
 - `0x2254` (`ObjectNames`): sequential NUL-terminated object names matching `ObjectHeaders` order.
-- `0x2255` (`ObjectShaders`): sequential shader index + parameter records.
+- `0x2255` (`ObjectShaders`): a record per object, in the same order: `size: u32`, or 0 if the object has no shader, then `index: i32`, `parameter_count: u32`, and a 4-byte value per parameter.
 - `0x2256` (`ObjectProperties`) + `0x2257` (`ObjectPropOffsets`): `u32` byte offsets into `ObjectProperties`, each pointing to a mode-1 compressed (`[decomp_len: u32][comp_len: u32][zlib]`) `ObjectCommon` payload.
 
 ### `ObjectCommon` Payloads
@@ -27,16 +28,19 @@ Text, counters, active objects, and extensions share a fixed-size header of 16-b
 | Animations | `0x06` | `0x04` |
 | Counter value | `0x0A` | `0x0E` |
 | Text or counter display | `0x0C` | `0x24` |
+| Settings of an extension object | `0x24` | `0x0C` |
 | Qualifiers, 8 × `u16`, unused ones `0xFFFF` | `0x14` | `0x14` |
 | Alterable values, strings | `0x26`, `0x28` | `0x26`, `0x28` |
 | Second flags word | `0x2A` | `0x2A` |
+| Tag of the extension, 4 characters | `0x2E` | `0x2E` |
 
 The movements block directly follows the header, at offset 70. That tells the two field orders apart: only the older one has 70 at `0x04`. Bit `0x08` of the second flags word is set when the object is visible at the start of the frame.
 
 - **Animations:** `size: u16`, `count: u16`, then an offset per animation. Each animation has 32 direction offsets, relative to itself. A direction holds `min_speed: u8`, `max_speed: u8`, `repeat: u16` (0 = forever), `back_to: u16`, `frame_count: u16`, and its image handles. Direction 0 points right, and 8 points up.
 - **Text:** `size: u32`, `width: u32`, `height: u32`, `paragraph_count: u32`, then an offset per paragraph to `font: u16`, `flags: u16`, `color: u32`, and the string.
 - **Counter value:** `size: u16`, then `initial`, `minimum`, and `maximum` as `i32`. The initial value may lie outside the range.
-- **Counter display:** `size: u32`, `width: u32`, `height: u32`, `player: u16`, `display: u16`, `flags: u16`, `font: u16`. The display is 0 hidden, 1 numbers, 2 vertical bar, 3 horizontal bar, 4 animation, or 5 text. Numbers and animations continue with `count: u16` and image handles. For numbers, the first eleven are `0`–`9` and `-`; what the others stand for is not verified.
+- **Counter display:** `size: u32`, `width: u32`, `height: u32`, `player: u16`, `display: u16`, `flags: u16`, `font: u16`. The display is 0 hidden, 1 numbers, 2 vertical bar, 3 horizontal bar, 4 animation, or 5 text. Numbers and animations continue with `count: u16` and image handles. For numbers, the first eleven are `0`–`9` and `-`; what the others stand for is not verified. Bars and text continue with `border_size: u16`, `border_color: u32`, `shape: u16`, `fill: u16`, two `u32` colors, and `vertical: u16`. Flag `0x100` makes a bar grow the other way. The lower flags format numbers, but their meaning is not known.
+- **Extension settings:** `size: u32`, `max_size: u32`, `version: u32`, a `u32` that the runtime overwrites, `u32`, and then what the extension defines. `size` covers everything.
 - **Backdrop** (type 1): `size: u32`, two `u16` obstacle and collision modes, `width: u32`, `height: u32`, `image: u16`.
 - **Quick Backdrop** (type 0): as above up to the height, then `border_size: u16`, `border_color: u32`, `shape: u16` (1 line, 2 rectangle, 3 ellipse), and `fill: u16` (0 none, 1 color, 2 gradient of two colors and a `u16` direction, 3 image).
 
@@ -49,7 +53,7 @@ Each `0x3333` chunk contains a nested chunk stream:
 - `0x3335` (`FrameName`): NUL-terminated string.
 - `0x334C` (`FrameHandle`): `u16` handle (Fusion 2.5+).
 - `0x3341` (`FrameLayers`): `count: u32`, then `count` records of `flags: u32`, `x_coeff: f32`, `y_coeff: f32`, `num_backdrops: u32`, `backdrops_offset: u32`, `name: cstr`. Flag `0x20000` hides the layer at the start of the frame.
-- `0x3338` (`FrameInstances`): `count: u32`, then `count` 20-byte records (`handle: u16`, `object_info: u16`, `x: i32`, `y: i32`, `parent_type: i16`, `instance_value: i16`, `layer: i16`, `parent_handle: i16`).
+- `0x3338` (`FrameInstances`): `count: u32`, then `count` 20-byte records (`handle: u16`, `object_info: u16`, `x: i32`, `y: i32`, `parent_type: i16`, `instance_value: i16`, `layer: i16`, `parent_handle: i16`). `parent_type` is 0 for an object placed on the frame, 1 for one that events create at a position, and 2 for one that events create at another object, which is `instance_value`. In the last case `instance_value` is often 0 for no apparent reason. The parameter of the action that creates the instance is more reliable.
 - `0x333D` (`FrameEvents`): tagged stream:
   - `ER>>` / `KR>>`: `max_objects: u16`, `max_object_infos: u16`, `players: u16`, `condition_counts: [u16; 17]`, `qualifier_count: u16`, `qualifiers: [(object_info: u16, object_type: i16); qualifier_count]`.
   - `ERes`: `total_event_bytes: u32`.
@@ -79,6 +83,8 @@ When every operand of a common test or assignment is a constant, the runtime for
 | Actions `(-1, 6)`, `(-1, 7)` (activate, deactivate group) | `group_id: u16` |
 | Object action `63`, action `(-3, 32)` (set effect) | `effect: u16`: `0x1000 \| shader index`, or an ink effect number |
 
+Object actions 2 and 3 (set X, set Y) can have two parameters. They then set both coordinates, their own one first.
+
 Fission turns these back into ordinary parameters, so later stages see one representation. The double-precision Global Value conditions (`-34..=-39`) are decoded by analogy: no analyzed game uses them.
 
 Comparison codes are `0 ==`, `1 !=`, `2 <=`, `3 <`, `4 >=`, `5 >`.
@@ -103,6 +109,8 @@ Comparison codes are `0 ==`, `1 !=`, `2 <=`, `3 <`, `4 >=`, `5 >`.
 ### Expressions
 
 Tokens are infix. A function token implies its opening parenthesis: the stream holds only the closing one. `f(-1)` and `f - 1` therefore look the same around `f`, and are told apart by counting unmatched closing parentheses.
+
+Build 296 has short forms of two common literals, which have no operand: `(-1, 60)` is 0 and `(-1, 61)` is the empty string.
 
 ## 3. ACE Names
 

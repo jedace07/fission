@@ -2,13 +2,15 @@
 //!
 //! [`Mfa`] mirrors the file field by field, so [`Mfa::to_bytes`] reproduces an unmodified project
 //! exactly. [`view::ProjectView`] presents the same project in the terms of `fission-core`, which
-//! lets its event decompiler work on the sheets.
+//! lets its event decompiler work on the sheets. [`reconstruct::reconstruct`] turns a compiled game
+//! into a project.
 
 pub mod bank;
 pub mod codec;
 pub mod events;
 pub mod frame;
 pub mod object;
+pub mod reconstruct;
 pub mod view;
 
 use std::path::Path;

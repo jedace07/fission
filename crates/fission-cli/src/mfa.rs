@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use fission_core::Project;
 use fission_core::assets::detect_audio_extension;
+use fission_mfa::reconstruct::{Reconstruction, reconstruct};
 use fission_mfa::view::ProjectView;
 use fission_mfa::{FrameEntry, Mfa};
 
@@ -34,6 +36,17 @@ pub enum Command {
         #[arg(long)]
         extensions: Option<PathBuf>,
     },
+    /// Reconstruct a project from a compiled game
+    Build {
+        /// The game's `.exe`, `.dat`, or `.ccn`
+        game: PathBuf,
+        /// Where to save the project
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Replace the output file if it exists
+        #[arg(long)]
+        force: bool,
+    },
     /// Extract images (PNG) and sounds
     Dump {
         path: PathBuf,
@@ -57,6 +70,11 @@ pub fn run(command: Command) -> Result<(), Box<dyn Error>> {
             &ProjectView::new(&open(&path)?, extensions.as_deref())?,
             frame,
         )?,
+        Command::Build {
+            game,
+            output,
+            force,
+        } => build(&game, &output, force)?,
         Command::Dump { path, output } => dump(&open(&path)?, &output)?,
     }
     Ok(())
@@ -71,6 +89,33 @@ fn open(path: &Path) -> Result<Mfa, Box<dyn Error>> {
         }
     }
     Ok(project)
+}
+
+fn build(game: &Path, output: &Path, force: bool) -> Result<(), Box<dyn Error>> {
+    if output.exists() {
+        if !force {
+            return Err(format!(
+                "{} already exists. Pass --force to replace it",
+                output.display()
+            )
+            .into());
+        }
+        if fs::canonicalize(output)? == fs::canonicalize(game)? {
+            return Err("the output can't replace the game".into());
+        }
+    }
+    let Reconstruction { mfa, notes } = reconstruct(&Project::open(game)?)?;
+    let bytes = mfa.to_bytes();
+    if u32::try_from(bytes.len()).is_err() {
+        return Err("the project would be larger than 4 GiB, which the format can't store".into());
+    }
+    fs::write(output, bytes)?;
+    println!("Saved {}", output.display());
+    println!("Notes:");
+    for note in notes {
+        println!("- {note}.");
+    }
+    Ok(())
 }
 
 fn info(project: &Mfa) {

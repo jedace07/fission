@@ -8,7 +8,7 @@ A clean-room, cross-platform Clickteam Fusion 2.5 / 2.5+ inspector, event sheet 
 - **Zero-global pure Rust core (`fission-core`):** Explicit `ParseContext`, faithful immutable AST, cross-reference index (`XrefIndex`), pure-Rust `.mfx` PE resource ACE extractor (`pelite`), and on-demand RGBA8/PNG + WAV/OGG/MP3 decoders.
 - **Readable event sheets:** Nested groups and child events, natural notation (`"Door".AltVal[2] += 5`), and operands restored for build 296+ sheets that store them inline. Names cover the built-in objects, titles recovered from `.mfx` files, and [TOML schemas](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
 - **Scriptable CLI (`fission`):** Non-interactive inspection, chunk listing/dumping, `PackData` unpacking, event sheet decompilation (text/JSON), cross-reference queries, and asset extraction.
-- **Project files (`fission-mfa`):** Reads the editor's `.mfa` files, including global events, behaviors, comments, and value names, and writes them back byte for byte.
+- **Project files (`fission-mfa`):** Reads the editor's `.mfa` files, including global events, behaviors, comments, and value names, and writes them back byte for byte. Experimental: rebuilds an `.mfa` from a compiled game and lists what was lost.
 - **MCP Server (`fission-mcp`):** 20 progressive-disclosure reverse-engineering tools over stdio (`rmcp`), including `extract_packed_binary` to hand off `mmfs2.dll` and `.mfx` DLLs directly to Ghidra MCP.
 - **Native Desktop Inspector (`fission-gui`):** An `eframe`/`egui` app built around the same core:
   - An interactive layout of every frame, with layers, hidden objects, and click-to-inspect.
@@ -22,7 +22,7 @@ A clean-room, cross-platform Clickteam Fusion 2.5 / 2.5+ inspector, event sheet 
 | Crate | Binary / Library | Purpose |
 | --- | --- | --- |
 | `crates/fission-core` | library | PE overlay / `.dat` / `PackData` / CCN container, RC4-family crypto, zlib/LZ4, AST, event formatter, `.mfx` ACE extractor, `XrefIndex`, lazy asset decoders |
-| `crates/fission-mfa` | library | Reader and lossless writer for `.mfa` project files |
+| `crates/fission-mfa` | library | Reader and lossless writer for `.mfa` project files, and reconstructor of projects from games |
 | `crates/fission-cli` | `fission` | Command-line inspector, decompiler, xref tool, and asset dumper |
 | `crates/fission-mcp` | `fission-mcp` | Model Context Protocol server over stdio |
 | `crates/fission-gui` | `fission-gui` | Native `eframe`/`egui` desktop inspector |
@@ -60,6 +60,9 @@ cargo build --release --workspace
 ./target/release/fission mfa info /path/to/project.mfa
 ./target/release/fission mfa events /path/to/project.mfa --frame 0
 ./target/release/fission mfa dump /path/to/project.mfa -o ./dumped
+
+# Reconstruct a project from a compiled game (experimental)
+./target/release/fission mfa build /path/to/game.exe -o ./game.mfa
 
 # Projects don't contain their extensions, so name their actions from .mfx files
 ./target/release/fission mfa events /path/to/project.mfa --extensions ./unpacked
