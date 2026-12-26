@@ -73,46 +73,15 @@ impl XrefIndex {
                             hit(frame, ev.index, XrefRole::Read, "condition".into()),
                         );
                     }
-                    // On Loop (-1, -16)
-                    if cnd.object_type == -1 && cnd.num == -16 {
+                    // "On loop" and the per-object loop condition
+                    if matches!((cnd.object_type, cnd.num), (-1, -16) | (2.., -41)) {
                         for loop_name in extract_loop_names(&cnd.parameters) {
                             idx.push_fastloop(
                                 loop_name,
-                                hit(frame, ev.index, XrefRole::Trigger, "On Loop".into()),
+                                hit(frame, ev.index, XrefRole::Trigger, "On loop".into()),
                             );
                         }
                     }
-                    // Compare Global Value (-1, -8 or -28..-39)
-                    if cnd.object_type == -1
-                        && (cnd.num == -8 || (-39..=-28).contains(&cnd.num))
-                        && let Some(gv) = extract_var_index(cnd.parameters.first())
-                    {
-                        idx.push_global_value(
-                            gv,
-                            hit(
-                                frame,
-                                ev.index,
-                                XrefRole::Read,
-                                "Compare Global Value".into(),
-                            ),
-                        );
-                    }
-                    // Compare Global String (-1, -9)
-                    if cnd.object_type == -1
-                        && cnd.num == -9
-                        && let Some(gs) = extract_var_index(cnd.parameters.first())
-                    {
-                        idx.push_global_string(
-                            gs,
-                            hit(
-                                frame,
-                                ev.index,
-                                XrefRole::Read,
-                                "Compare Global String".into(),
-                            ),
-                        );
-                    }
-
                     for p in &cnd.parameters {
                         idx.index_parameter(frame, ev.index, p, XrefRole::Read);
                     }
@@ -137,13 +106,14 @@ impl XrefIndex {
                             hit(frame, ev.index, XrefRole::Call, "action".into()),
                         );
                     }
-                    // Start / Stop / Set Index Loop (-1, 14..=16)
-                    if act.object_type == -1 && matches!(act.num, 14..=16) {
-                        let detail = match act.num {
-                            14 => "Start Loop",
-                            15 => "Stop Loop",
-                            _ => "Set Loop Index",
-                        };
+                    let loop_role = match (act.object_type, act.num) {
+                        (-1, 14) => Some("Start loop"),
+                        (-1, 15) => Some("Stop loop"),
+                        (-1, 16) => Some("Set loop index"),
+                        (2.., 76 | 77) => Some("Start loop for each object"),
+                        _ => None,
+                    };
+                    if let Some(detail) = loop_role {
                         for loop_name in extract_loop_names(&act.parameters) {
                             idx.push_fastloop(
                                 loop_name,
@@ -151,34 +121,8 @@ impl XrefIndex {
                             );
                         }
                     }
-                    // Set/Add/Sub Global Value (-1, 3..=5 | 26..=28)
-                    if act.object_type == -1
-                        && matches!(act.num, 3..=5 | 26..=28)
-                        && let Some(gv) = extract_var_index(act.parameters.first())
-                    {
-                        idx.push_global_value(
-                            gv,
-                            hit(
-                                frame,
-                                ev.index,
-                                XrefRole::Write,
-                                format!("Global Value action {}", act.num),
-                            ),
-                        );
-                    }
-                    // Set Global String (-1, 19)
-                    if act.object_type == -1
-                        && act.num == 19
-                        && let Some(gs) = extract_var_index(act.parameters.first())
-                    {
-                        idx.push_global_string(
-                            gs,
-                            hit(frame, ev.index, XrefRole::Write, "Set Global String".into()),
-                        );
-                    }
-
                     for p in &act.parameters {
-                        idx.index_parameter(frame, ev.index, p, XrefRole::Reference);
+                        idx.index_parameter(frame, ev.index, p, XrefRole::Write);
                     }
                 }
             }
@@ -238,33 +182,42 @@ impl XrefIndex {
                 if (*object_info & 0x8000) == 0 {
                     self.push_object(
                         *object_info,
-                        hit(frame, event_index, role, format!("param code {}", p.code)),
+                        hit(
+                            frame,
+                            event_index,
+                            XrefRole::Reference,
+                            format!("param code {}", p.code),
+                        ),
                     );
                 }
             }
+            // The only operand that names a variable is the one being tested or assigned.
+            ParameterValue::GlobalValue(i) => self.push_global_value(
+                usize::from(*i),
+                hit(frame, event_index, role, "Global Value operand".into()),
+            ),
+            ParameterValue::GlobalString(i) => self.push_global_string(
+                usize::from(*i),
+                hit(frame, event_index, role, "Global String operand".into()),
+            ),
             ParameterValue::Sample { handle, name, .. } => {
                 self.samples.entry(*handle).or_default().push(hit(
                     frame,
                     event_index,
-                    role,
+                    XrefRole::Reference,
                     format!("sample {name:?}"),
                 ));
             }
             ParameterValue::String(s) if !s.is_empty() => {
                 self.string_literals.push((
                     s.clone(),
-                    hit(frame, event_index, role, format!("string {s:?}")),
+                    hit(
+                        frame,
+                        event_index,
+                        XrefRole::Reference,
+                        format!("string {s:?}"),
+                    ),
                 ));
-            }
-            ParameterValue::Variables { entries } => {
-                for e in entries {
-                    if e.is_global {
-                        self.push_global_value(
-                            e.index as usize,
-                            hit(frame, event_index, XrefRole::Read, "packed compare".into()),
-                        );
-                    }
-                }
             }
             ParameterValue::Expressions { tokens, .. } => {
                 self.index_expressions(frame, event_index, tokens);
@@ -366,21 +319,13 @@ fn hit(frame: &Frame, event_index: usize, role: XrefRole, detail: String) -> Xre
     }
 }
 
-fn extract_var_index(param: Option<&Parameter>) -> Option<usize> {
-    match &param?.value {
-        ParameterValue::Int(v) if *v >= 0 => Some(*v as usize),
-        ParameterValue::Short(v) if *v >= 0 => Some(*v as usize),
-        _ => None,
-    }
-}
-
 fn extract_loop_names(params: &[Parameter]) -> Vec<String> {
     let mut out = Vec::new();
     let Some(first) = params.first() else {
         return out;
     };
     match &first.value {
-        ParameterValue::Short(id) => out.push(format!("InlinedLoop#{id}")),
+        ParameterValue::Loop(id) => out.push(format!("Loop#{id}")),
         ParameterValue::String(s) if !s.is_empty() => out.push(s.clone()),
         ParameterValue::Expressions { tokens, .. } => {
             for tok in tokens {

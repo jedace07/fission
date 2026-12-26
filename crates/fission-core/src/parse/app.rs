@@ -1,6 +1,5 @@
 use crate::ast::{
-    AppHeader, BinaryFileEntry, ExtensionInfo, GlobalString, GlobalValue, ScalarValue, ShaderEntry,
-    ShaderParam,
+    AppHeader, BinaryFileEntry, ExtensionInfo, GlobalString, GlobalValue, ScalarValue,
 };
 use crate::chunks::ParseContext;
 use crate::error::Result;
@@ -16,8 +15,9 @@ pub fn parse_app_header(data: &[u8]) -> Result<AppHeader> {
     let other_flags = r.read_u16()?;
     let window_width = r.read_u16()?;
     let window_height = r.read_u16()?;
-    let initial_score = r.read_i32()?;
-    let initial_lives = r.read_i32()?;
+    // Both are stored with every bit inverted.
+    let initial_score = !r.read_i32()?;
+    let initial_lives = !r.read_i32()?;
 
     // 4 player control types (8 bytes) + 4*8 control keys (64 bytes) = 72 bytes
     r.skip(72)?;
@@ -200,79 +200,4 @@ pub fn parse_binary_files(data: &[u8], ctx: &ParseContext) -> Result<Vec<BinaryF
         entries.push(BinaryFileEntry { name, data_size });
     }
     Ok(entries)
-}
-
-/// Parses `ShaderBank` (`0x2243` or `0x225A`).
-pub fn parse_shader_bank(data: &[u8]) -> Result<Vec<ShaderEntry>> {
-    if data.len() < 4 {
-        return Ok(Vec::new());
-    }
-    let mut r = ByteReader::new(data);
-    let count = r.read_u32()? as usize;
-    if count == 0 || count > 4096 || r.remaining() < count * 4 {
-        return Ok(Vec::new());
-    }
-    let mut offsets = Vec::with_capacity(count);
-    for _ in 0..count {
-        offsets.push(r.read_u32()? as usize);
-    }
-
-    let mut shaders = Vec::with_capacity(count);
-    for (index, &off) in offsets.iter().enumerate() {
-        if off + 16 > data.len() {
-            continue;
-        }
-        let mut sr = ByteReader::new(&data[off..]);
-        let name_off = sr.read_u32()? as usize;
-        let data_off = sr.read_u32()? as usize;
-        let params_off = sr.read_u32()? as usize;
-        let _bg_tex = sr.read_u32()?;
-
-        let name = if name_off < data.len().saturating_sub(off) {
-            ByteReader::new(&data[off + name_off..])
-                .read_ansi_nul()
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        let code = if data_off < data.len().saturating_sub(off) {
-            ByteReader::new(&data[off + data_off..])
-                .read_ansi_nul()
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        let mut parameters = Vec::new();
-        if params_off != 0 && off + params_off + 4 <= data.len() {
-            let pbase = off + params_off;
-            let mut pr = ByteReader::new(&data[pbase..]);
-            if let Ok(pcount) = pr.read_u32() {
-                let pcount = (pcount as usize).min(256);
-                let mut ptypes = Vec::with_capacity(pcount);
-                for _ in 0..pcount {
-                    if let Ok(t) = pr.read_u8() {
-                        ptypes.push(t);
-                    }
-                }
-                for ptype in ptypes {
-                    let pname = pr.read_ansi_nul().unwrap_or_default();
-                    parameters.push(ShaderParam {
-                        name: pname,
-                        param_type: ptype,
-                    });
-                }
-            }
-        }
-
-        shaders.push(ShaderEntry {
-            index,
-            name,
-            code,
-            parameters,
-        });
-    }
-
-    Ok(shaders)
 }

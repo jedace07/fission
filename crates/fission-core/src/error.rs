@@ -28,6 +28,9 @@ pub enum FissionError {
     #[error("invalid CCN header: {0}")]
     InvalidCcnHeader(String),
 
+    #[error("invalid project file at offset {offset:#x}: {message}")]
+    InvalidProject { offset: usize, message: String },
+
     #[error("chunk {id:#06x} error: {message}")]
     ChunkError { id: u16, message: String },
 

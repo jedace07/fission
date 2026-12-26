@@ -255,6 +255,21 @@ impl ParseContext {
         }
     }
 
+    /// Context for data inside `.mfa` project files, which every editor build writes the way games
+    /// were compiled before build 284.
+    #[must_use]
+    pub const fn for_project_files() -> Self {
+        Self {
+            unicode: true,
+            runtime_version: 0,
+            runtime_subversion: 0,
+            product_version: 0,
+            product_build: 0,
+            plus: false,
+            cipher: None,
+        }
+    }
+
     /// True if this binary is Fusion 2.5 (build >= 280).
     #[must_use]
     pub const fn is_fusion_2_5(&self) -> bool {

@@ -1205,7 +1205,11 @@ impl FissionApp {
                     .id_salt("shader_code")
                     .show(&mut cols[1], |ui| {
                         widgets::section(ui, &sh.name, colors, |ui| {
-                            ui.label(RichText::new(&sh.code).monospace().size(text::MONO));
+                            ui.label(
+                                RichText::new(sh.source.as_deref().unwrap_or_default())
+                                    .monospace()
+                                    .size(text::MONO),
+                            );
                         });
                     });
             }

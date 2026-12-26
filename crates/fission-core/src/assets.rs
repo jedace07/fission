@@ -1,5 +1,8 @@
+use std::borrow::Cow;
+use std::io::Read;
 use std::ops::Range;
 
+use flate2::read::ZlibDecoder;
 use lz4_flex::block::decompress as lz4_decompress;
 use serde::Serialize;
 
@@ -7,6 +10,17 @@ use crate::chunks::ParseContext;
 use crate::crypto::{looks_like_zlib, zlib_decompress};
 use crate::error::{FissionError, Result};
 use crate::reader::ByteReader;
+
+/// Converts a handle stored in a bank to the one objects and events refer to it by.
+///
+/// From build 284 on, bank handles count from one while references count from zero.
+fn reference_handle(bank_handle: u32, ctx: &ParseContext) -> u32 {
+    if ctx.product_build >= 284 {
+        bank_handle.wrapping_sub(1)
+    } else {
+        bank_handle
+    }
+}
 
 /// Encoding family of an indexed image bank entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -21,11 +35,14 @@ pub enum ImageStorageKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImageEntry {
     pub index: usize,
+    /// Handle that objects refer to this image by.
     pub handle: u32,
     pub width: Option<u16>,
     pub height: Option<u16>,
     pub graphic_mode: Option<u8>,
     pub flags: Option<u8>,
+    /// Whether colors were multiplied by an inline alpha channel when the project was built.
+    pub premultiplied: bool,
     pub storage: ImageStorageKind,
     /// Byte offset inside the `ImageBank` chunk payload.
     pub offset: usize,
@@ -75,7 +92,9 @@ impl DecodedImage {
 #[derive(Debug, Clone, Serialize)]
 pub struct SoundEntry {
     pub index: usize,
+    /// Handle that events refer to this sample by.
     pub handle: u32,
+    pub name: String,
     pub flags: u32,
     pub name_len: u32,
     pub decompressed_size: usize,
@@ -100,7 +119,13 @@ pub struct DecodedSound {
 }
 
 /// Scans `ImageBank` (`0x6666`) lazily into offset-indexed entries without decompressing pixels.
-pub fn index_image_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<ImageEntry>> {
+///
+/// `premultiplied` is the project's setting for images with an inline alpha channel.
+pub fn index_image_bank(
+    bank_bytes: &[u8],
+    ctx: &ParseContext,
+    premultiplied: bool,
+) -> Result<Vec<ImageEntry>> {
     if bank_bytes.len() < 4 {
         return Ok(Vec::new());
     }
@@ -126,7 +151,7 @@ pub fn index_image_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Ima
             if r.remaining() < 40 {
                 break;
             }
-            let handle = r.read_u32()?;
+            let handle = reference_handle(r.read_u32()?, ctx);
             let _unk = r.read_u32()?;
             let _checksum = r.read_u32()?;
             let _refs = r.read_u32()?;
@@ -150,6 +175,7 @@ pub fn index_image_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Ima
                 height: Some(height),
                 graphic_mode: Some(graphic_mode),
                 flags: Some(flags),
+                premultiplied,
                 storage: ImageStorageKind::Fusion25Plus,
                 offset: entry_start,
                 raw_size: 40 + data_size,
@@ -161,7 +187,7 @@ pub fn index_image_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Ima
             if r.remaining() < 12 {
                 break;
             }
-            let handle = r.read_u32()?;
+            let handle = reference_handle(r.read_u32()?, ctx);
             let _decomp_size = r.read_u32()?;
             let comp_size = r.read_u32()? as usize;
             if comp_size > r.remaining() {
@@ -176,6 +202,7 @@ pub fn index_image_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Ima
                 height: None,
                 graphic_mode: None,
                 flags: None,
+                premultiplied,
                 storage: ImageStorageKind::Fusion25Classic,
                 offset: entry_start,
                 raw_size: 12 + comp_size,
@@ -193,272 +220,296 @@ pub fn decode_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<DecodedImag
         .ok_or_else(|| FissionError::NotFound(format!("image #{} out of bounds", entry.handle)))?;
 
     match entry.storage {
-        ImageStorageKind::Fusion25Plus => decode_image_plus(slice),
-        ImageStorageKind::Fusion25Classic => decode_image_classic(slice),
+        ImageStorageKind::Fusion25Plus => {
+            let mut r = ByteReader::new(slice);
+            r.skip(8)?; // handle, unknown
+            let (header, payload) = ImageHeader::read(&mut r)?;
+            let pixels = header.layout()?.unpack(payload)?;
+            header.decode(entry.handle, entry.premultiplied, &pixels)
+        }
+        ImageStorageKind::Fusion25Classic => {
+            let mut r = ByteReader::new(slice);
+            r.skip(4)?; // handle
+            let size = r.read_u32()? as usize;
+            let stored_size = r.read_u32()? as usize;
+            let data = zlib_decompress(r.read_bytes(stored_size)?, Some(size))?;
+            let (header, pixels) = ImageHeader::read(&mut ByteReader::new(&data))?;
+            header.decode(entry.handle, entry.premultiplied, pixels)
+        }
     }
 }
 
-fn decode_image_plus(slice: &[u8]) -> Result<DecodedImage> {
-    let mut r = ByteReader::new(slice);
+/// Decodes an image record of a `.mfa` project: its handle, header, and pixels.
+pub fn decode_project_image(record: &[u8]) -> Result<DecodedImage> {
+    /// Image flags for run-length encoded pixels of 16 and 24 bits.
+    const RUN_LENGTH: u8 = 0x02 | 0x04;
+    /// Image flag for pixels stored as their size and a zlib stream.
+    const ZLIB: u8 = 0x08;
+
+    let mut r = ByteReader::new(record);
     let handle = r.read_u32()?;
-    let _unk = r.read_u32()?;
-    let _checksum = r.read_u32()?;
-    let _refs = r.read_u32()?;
-    let data_size = r.read_u32()? as usize;
-    let width = u32::from(r.read_u16()?);
-    let height = u32::from(r.read_u16()?);
-    let graphic_mode = r.read_u8()?;
-    let flags = r.read_u8()?;
-    let _pad = r.read_u16()?;
-    let hotspot_x = r.read_i16()?;
-    let hotspot_y = r.read_i16()?;
-    let action_x = r.read_i16()?;
-    let action_y = r.read_i16()?;
-    let transparent_color = r.read_u32()?;
-
-    let payload = r.read_bytes(data_size.min(r.remaining()))?;
-    let is_lz4 = (flags & 0x80) != 0 || (flags & 0x40) != 0;
-    let pixels = if is_lz4 && payload.len() >= 4 {
-        let decomp_len =
-            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
-        lz4_decompress(&payload[4..], decomp_len)
-            .or_else(|_| {
-                if looks_like_zlib(&payload[4..]) {
-                    zlib_decompress(&payload[4..], Some(decomp_len)).map_err(|e| {
-                        lz4_flex::block::DecompressError::OutputTooSmall {
-                            expected: decomp_len,
-                            actual: e.to_string().len(),
-                        }
-                    })
-                } else {
-                    Ok(payload[4..].to_vec())
-                }
-            })
-            .map_err(|e| FissionError::Decompression(format!("image #{handle} LZ4 failed: {e}")))?
-    } else if looks_like_zlib(payload) {
-        zlib_decompress(payload, None)?
+    let (header, data) = ImageHeader::read(&mut r)?;
+    let pixels = if header.flags & ZLIB != 0 {
+        let mut r = ByteReader::new(data);
+        let size = r.read_u32()? as usize;
+        Cow::Owned(zlib_decompress(r.remaining_slice(), Some(size))?)
+    } else if header.flags & RUN_LENGTH != 0 {
+        let layout = header.layout()?;
+        Cow::Owned(expand_runs(data, layout.pixel_size(), layout.size())?)
     } else {
-        payload.to_vec()
+        Cow::Borrowed(data)
     };
-
-    let rgba = decode_pixel_buffer(
-        &pixels,
-        width,
-        height,
-        graphic_mode,
-        flags,
-        transparent_color,
-    );
-    Ok(DecodedImage {
-        handle,
-        width,
-        height,
-        hotspot_x,
-        hotspot_y,
-        action_x,
-        action_y,
-        rgba,
-    })
+    header.decode(handle, false, &pixels)
 }
 
-fn decode_image_classic(slice: &[u8]) -> Result<DecodedImage> {
-    let mut r = ByteReader::new(slice);
-    let handle = r.read_u32()?;
-    let decomp_size = r.read_u32()? as usize;
-    let comp_size = r.read_u32()? as usize;
-    let stream = r.read_bytes(comp_size.min(r.remaining()))?;
-    let decompressed = if looks_like_zlib(stream) {
-        zlib_decompress(stream, Some(decomp_size))?
-    } else {
-        stream.to_vec()
-    };
-
-    let mut ir = ByteReader::new(&decompressed);
-    let _checksum = ir.read_u32()?;
-    let _refs = ir.read_u32()?;
-    let data_size = ir.read_u32()? as usize;
-    let width = u32::from(ir.read_u16()?);
-    let height = u32::from(ir.read_u16()?);
-    let graphic_mode = ir.read_u8()?;
-    let flags = ir.read_u8()?;
-    let _pad = ir.read_u16()?;
-    let hotspot_x = ir.read_i16()?;
-    let hotspot_y = ir.read_i16()?;
-    let action_x = ir.read_i16()?;
-    let action_y = ir.read_i16()?;
-    let transparent_color = ir.read_u32()?;
-
-    let pixels = ir.read_bytes(data_size.min(ir.remaining()))?;
-    let rgba = decode_pixel_buffer(
-        pixels,
-        width,
-        height,
-        graphic_mode,
-        flags,
-        transparent_color,
-    );
-    Ok(DecodedImage {
-        handle,
-        width,
-        height,
-        hotspot_x,
-        hotspot_y,
-        action_x,
-        action_y,
-        rgba,
-    })
+/// Expands run-length encoded pixels. A count up to 128 repeats the next pixel, a higher one is
+/// followed by that many less 128 different pixels, and 0 ends the image.
+fn expand_runs(data: &[u8], pixel_size: usize, size: usize) -> Result<Vec<u8>> {
+    let mut r = ByteReader::new(data);
+    let mut pixels = Vec::with_capacity(size.min(data.len() * 128));
+    loop {
+        match usize::from(r.read_u8()?) {
+            0 => return Ok(pixels),
+            count @ 1..=128 => pixels.extend(r.read_bytes(pixel_size)?.repeat(count)),
+            count => pixels.extend_from_slice(r.read_bytes((count - 128) * pixel_size)?),
+        }
+    }
 }
 
-/// Converts Fusion surface pixel formats (BGRA32, BGR24, RGB565, RGB555, optional separate alpha plane)
-/// into tightly packed RGBA8.
-#[allow(clippy::many_single_char_names)]
-fn decode_pixel_buffer(
-    raw: &[u8],
-    width: u32,
-    height: u32,
+/// The 32 bytes in front of every image's pixels.
+struct ImageHeader {
+    width: u16,
+    height: u16,
     graphic_mode: u8,
     flags: u8,
+    hotspot: [i16; 2],
+    action_point: [i16; 2],
+    /// `0x00BBGGRR`
     transparent_color: u32,
-) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let pixel_count = w.saturating_mul(h);
-    let mut rgba = vec![0u8; pixel_count * 4];
-    if pixel_count == 0 || raw.is_empty() {
-        return rgba;
-    }
-
-    let has_alpha_flag = (flags & 0x08) != 0;
-    let is_rgba_flag = (flags & 0x10) != 0;
-    let tr_r = (transparent_color & 0xFF) as u8;
-    let tr_g = ((transparent_color >> 8) & 0xFF) as u8;
-    let tr_b = ((transparent_color >> 16) & 0xFF) as u8;
-
-    // 32-bit BGRA / RGBA (Fusion 2.5+ mode 8 or RGBA flag with 4 bytes/px)
-    if (graphic_mode == 8 || is_rgba_flag) && raw.len() >= pixel_count * 4 {
-        for (dst, src) in rgba
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(raw.as_chunks::<4>().0)
-        {
-            // Fusion 2.5+ D3D11 textures store BGRA8 (or RGBA8 when graphic_mode != 8)
-            if graphic_mode == 8 {
-                dst[0] = src[2];
-                dst[1] = src[1];
-                dst[2] = src[0];
-                dst[3] = src[3];
-            } else {
-                dst.copy_from_slice(src);
-            }
-        }
-        return rgba;
-    }
-
-    // 24-bit BGR with optional 2-byte-aligned scanline padding + optional separate alpha plane
-    if graphic_mode == 4 {
-        let pad = (4 - ((w * 3) % 4)) % 4;
-        // Classic Fusion 2.5 aligns color rows to 2 bytes (sometimes 4); check which fits!
-        let pad2 = (w * 3) % 2;
-        let stride2 = w * 3 + pad2;
-        let stride4 = w * 3 + pad;
-        let stride = if raw.len() >= stride2 * h && (raw.len() < stride4 * h || pad2 == pad) {
-            stride2
-        } else if raw.len() >= stride4 * h {
-            stride4
-        } else {
-            w * 3
-        };
-
-        let color_bytes = stride * h;
-        let alpha_pad = (4 - (w % 4)) % 4;
-        let alpha_stride = w + alpha_pad;
-        let has_alpha_plane = has_alpha_flag && raw.len() >= color_bytes + alpha_stride * h;
-
-        for y in 0..h {
-            let row_off = y * stride;
-            for x in 0..w {
-                let p = row_off + x * 3;
-                if p + 2 >= raw.len() {
-                    break;
-                }
-                let b = raw[p];
-                let g = raw[p + 1];
-                let r = raw[p + 2];
-                let a = if has_alpha_plane {
-                    raw[color_bytes + y * alpha_stride + x]
-                } else if r == tr_r && g == tr_g && b == tr_b {
-                    0
-                } else {
-                    255
-                };
-                let dst = (y * w + x) * 4;
-                rgba[dst] = r;
-                rgba[dst + 1] = g;
-                rgba[dst + 2] = b;
-                rgba[dst + 3] = a;
-            }
-        }
-        return rgba;
-    }
-
-    // 16-bit RGB565 (mode 6) or RGB555 (mode 7)
-    if matches!(graphic_mode, 6 | 7) {
-        let pad = (w * 2) % 4;
-        let stride = if raw.len() >= (w * 2 + pad) * h {
-            w * 2 + pad
-        } else {
-            w * 2
-        };
-        let color_bytes = stride * h;
-        let alpha_stride = w + ((4 - (w % 4)) % 4);
-        let has_alpha_plane = has_alpha_flag && raw.len() >= color_bytes + alpha_stride * h;
-
-        for y in 0..h {
-            let row_off = y * stride;
-            for x in 0..w {
-                let p = row_off + x * 2;
-                if p + 1 >= raw.len() {
-                    break;
-                }
-                let px = u16::from_le_bytes([raw[p], raw[p + 1]]);
-                let (r, g, b) = if graphic_mode == 6 {
-                    (
-                        (((px >> 11) & 0x1F) * 255 / 31) as u8,
-                        (((px >> 5) & 0x3F) * 255 / 63) as u8,
-                        ((px & 0x1F) * 255 / 31) as u8,
-                    )
-                } else {
-                    (
-                        (((px >> 10) & 0x1F) * 255 / 31) as u8,
-                        (((px >> 5) & 0x1F) * 255 / 31) as u8,
-                        ((px & 0x1F) * 255 / 31) as u8,
-                    )
-                };
-                let a = if has_alpha_plane {
-                    raw[color_bytes + y * alpha_stride + x]
-                } else {
-                    255
-                };
-                let dst = (y * w + x) * 4;
-                rgba[dst] = r;
-                rgba[dst + 1] = g;
-                rgba[dst + 2] = b;
-                rgba[dst + 3] = a;
-            }
-        }
-        return rgba;
-    }
-
-    // Fallback: best-effort 4-byte or 3-byte copy so preview never panics.
-    if raw.len() >= pixel_count * 4 {
-        rgba.copy_from_slice(&raw[..pixel_count * 4]);
-    }
-    rgba
 }
 
-/// Scans `SoundBank` (`0x6668`) lazily into offset-indexed entries without decompressing audio.
-pub fn index_sound_bank(bank_bytes: &[u8]) -> Result<Vec<SoundEntry>> {
+impl ImageHeader {
+    /// Returns the header and the stored pixels behind it.
+    fn read<'a>(r: &mut ByteReader<'a>) -> Result<(Self, &'a [u8])> {
+        r.skip(8)?; // checksum, reference count
+        let data_size = r.read_u32()? as usize;
+        let header = Self {
+            width: r.read_u16()?,
+            height: r.read_u16()?,
+            graphic_mode: r.read_u8()?,
+            flags: r.read_u8()?,
+            hotspot: {
+                r.skip(2)?;
+                [r.read_i16()?, r.read_i16()?]
+            },
+            action_point: [r.read_i16()?, r.read_i16()?],
+            transparent_color: r.read_u32()?,
+        };
+        Ok((header, r.read_bytes(data_size)?))
+    }
+
+    fn layout(&self) -> Result<PixelLayout> {
+        PixelLayout::new(self.width, self.height, self.graphic_mode, self.flags)
+    }
+
+    fn decode(&self, handle: u32, premultiplied: bool, pixels: &[u8]) -> Result<DecodedImage> {
+        let [r, g, b, _] = self.transparent_color.to_le_bytes();
+        Ok(DecodedImage {
+            handle,
+            width: u32::from(self.width),
+            height: u32::from(self.height),
+            hotspot_x: self.hotspot[0],
+            hotspot_y: self.hotspot[1],
+            action_x: self.action_point[0],
+            action_y: self.action_point[1],
+            rgba: self.layout()?.to_rgba(pixels, [r, g, b], premultiplied)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorFormat {
+    Rgb555,
+    Rgb565,
+    Bgr24,
+    /// The fourth byte is unused unless alpha is [`AlphaSource::Inline`].
+    Bgrx32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AlphaSource {
+    /// Pixels in the image's transparent color are invisible.
+    ColorKey,
+    /// One byte per pixel, stored after all colors.
+    Plane,
+    /// The fourth byte of every pixel.
+    Inline,
+}
+
+/// How an image's pixels are laid out once decompressed.
+struct PixelLayout {
+    width: usize,
+    height: usize,
+    format: ColorFormat,
+    alpha: AlphaSource,
+}
+
+impl PixelLayout {
+    const HAS_ALPHA: u8 = 0x10;
+    const INLINE_ALPHA: u8 = 0x80;
+
+    fn new(width: u16, height: u16, graphic_mode: u8, flags: u8) -> Result<Self> {
+        let format = match graphic_mode {
+            4 => ColorFormat::Bgr24,
+            // Not seen in any file. Taken to be the format that is otherwise missing.
+            6 => ColorFormat::Rgb555,
+            7 => ColorFormat::Rgb565,
+            8 => ColorFormat::Bgrx32,
+            other => {
+                return Err(FissionError::Decompression(format!(
+                    "unknown image pixel format {other}"
+                )));
+            }
+        };
+        let alpha = if format == ColorFormat::Bgrx32 && flags & Self::INLINE_ALPHA != 0 {
+            AlphaSource::Inline
+        } else if flags & Self::HAS_ALPHA != 0 {
+            AlphaSource::Plane
+        } else {
+            AlphaSource::ColorKey
+        };
+        Ok(Self {
+            width: usize::from(width),
+            height: usize::from(height),
+            format,
+            alpha,
+        })
+    }
+
+    const fn pixel_size(&self) -> usize {
+        match self.format {
+            ColorFormat::Rgb555 | ColorFormat::Rgb565 => 2,
+            ColorFormat::Bgr24 => 3,
+            ColorFormat::Bgrx32 => 4,
+        }
+    }
+
+    /// Rows of 24-bit images hold an even number of pixels.
+    const fn color_stride(&self) -> usize {
+        match self.format {
+            ColorFormat::Bgr24 => self.width.next_multiple_of(2) * 3,
+            _ => self.width * self.pixel_size(),
+        }
+    }
+
+    const fn alpha_stride(&self) -> usize {
+        self.width.next_multiple_of(4)
+    }
+
+    const fn size(&self) -> usize {
+        let alpha = match self.alpha {
+            AlphaSource::Plane => self.alpha_stride(),
+            AlphaSource::ColorKey | AlphaSource::Inline => 0,
+        };
+        (self.color_stride() + alpha) * self.height
+    }
+
+    /// Decompresses the pixels of a Fusion 2.5+ image: `[size: u32][LZ4 block]`, or the bare
+    /// pixels. No flag tells them apart, but only the first starts with the expected size.
+    fn unpack<'a>(&self, payload: &'a [u8]) -> Result<Cow<'a, [u8]>> {
+        /// An LZ4 block can't grow by more than this, which rules out absurd allocations.
+        const MAX_RATIO: usize = 255;
+        let size = self.size();
+        if let Some((prefix, block)) = payload.split_first_chunk::<4>()
+            && u32::from_le_bytes(*prefix) as usize == size
+            && size / MAX_RATIO <= block.len()
+        {
+            match lz4_decompress(block, size) {
+                Ok(pixels) => return Ok(Cow::Owned(pixels)),
+                Err(e) if payload.len() != size => {
+                    return Err(FissionError::Decompression(format!("image LZ4: {e}")));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(Cow::Borrowed(payload))
+    }
+
+    fn to_rgba(&self, pixels: &[u8], key: [u8; 3], premultiplied: bool) -> Result<Vec<u8>> {
+        if pixels.len() < self.size() {
+            return Err(FissionError::Decompression(format!(
+                "image needs {} bytes of pixels but has {}",
+                self.size(),
+                pixels.len()
+            )));
+        }
+        let (colors, plane) = pixels.split_at(self.color_stride() * self.height);
+        let mut rgba = Vec::with_capacity(self.width * self.height * 4);
+        for y in 0..self.height {
+            let row = &colors[y * self.color_stride()..][..self.width * self.pixel_size()];
+            let alphas = match self.alpha {
+                AlphaSource::Plane => &plane[y * self.alpha_stride()..][..self.width],
+                AlphaSource::ColorKey | AlphaSource::Inline => &[],
+            };
+            for (x, pixel) in row.chunks_exact(self.pixel_size()).enumerate() {
+                let mut color = self.color(pixel);
+                let alpha = match self.alpha {
+                    AlphaSource::Plane => alphas[x],
+                    AlphaSource::ColorKey => u8::from(!self.is_key(pixel, key)) * 255,
+                    AlphaSource::Inline => pixel[3],
+                };
+                if premultiplied && self.alpha == AlphaSource::Inline && alpha > 0 {
+                    color = color.map(|c| unmultiply(c, alpha));
+                }
+                rgba.extend_from_slice(&[color[0], color[1], color[2], alpha]);
+            }
+        }
+        Ok(rgba)
+    }
+
+    /// Red, green, and blue of one stored pixel.
+    fn color(&self, pixel: &[u8]) -> [u8; 3] {
+        let scale = |(value, bits): (u16, u32)| {
+            let max = (1 << bits) - 1;
+            (value * 255 / max) as u8
+        };
+        self.packed_color(pixel)
+            .map_or_else(|| [pixel[2], pixel[1], pixel[0]], |c| c.map(scale))
+    }
+
+    /// Whether a pixel has the transparent color, which lost the same low bits as the pixels.
+    fn is_key(&self, pixel: &[u8], key: [u8; 3]) -> bool {
+        match self.packed_color(pixel) {
+            Some(color) => color
+                .iter()
+                .zip(key)
+                .all(|(&(value, bits), key)| value == u16::from(key) >> (8 - bits)),
+            None => self.color(pixel) == key,
+        }
+    }
+
+    /// Red, green, and blue of a 16-bit pixel, each with its number of bits.
+    fn packed_color(&self, pixel: &[u8]) -> Option<[(u16, u32); 3]> {
+        let green_bits = match self.format {
+            ColorFormat::Rgb555 => 5,
+            ColorFormat::Rgb565 => 6,
+            ColorFormat::Bgr24 | ColorFormat::Bgrx32 => return None,
+        };
+        let value = u16::from_le_bytes([pixel[0], pixel[1]]);
+        let field = |shift: u32, bits: u32| ((value >> shift) & ((1 << bits) - 1), bits);
+        Some([field(5 + green_bits, 5), field(5, green_bits), field(0, 5)])
+    }
+}
+
+/// Undoes a multiplication by `alpha`, which must not be zero.
+fn unmultiply(color: u8, alpha: u8) -> u8 {
+    let (color, alpha) = (u16::from(color), u16::from(alpha));
+    ((color * 255 + alpha / 2) / alpha).min(255) as u8
+}
+
+/// Scans `SoundBank` (`0x6668`) lazily into offset-indexed entries. Only the name at the start of
+/// each payload is decompressed.
+pub fn index_sound_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<SoundEntry>> {
     if bank_bytes.len() < 4 {
         return Ok(Vec::new());
     }
@@ -471,7 +522,7 @@ pub fn index_sound_bank(bank_bytes: &[u8]) -> Result<Vec<SoundEntry>> {
         if r.remaining() < 32 {
             break;
         }
-        let handle = r.read_u32()?;
+        let handle = reference_handle(r.read_u32()?, ctx);
         let _checksum = r.read_u32()?;
         let _refs = r.read_u32()?;
         let decompressed_size = r.read_u32()? as usize;
@@ -482,11 +533,15 @@ pub fn index_sound_bank(bank_bytes: &[u8]) -> Result<Vec<SoundEntry>> {
         if comp_size > r.remaining() {
             break;
         }
-        r.skip(comp_size)?;
+        let payload = r.read_bytes(comp_size)?;
+        let name = read_sound_name(payload, name_len as usize, ctx)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("sound_{handle}"));
 
         entries.push(SoundEntry {
             index,
             handle,
+            name,
             flags,
             name_len,
             decompressed_size,
@@ -496,6 +551,75 @@ pub fn index_sound_bank(bank_bytes: &[u8]) -> Result<Vec<SoundEntry>> {
     }
 
     Ok(entries)
+}
+
+fn read_sound_name(payload: &[u8], name_len: usize, ctx: &ParseContext) -> Option<String> {
+    const MAX_NAME: usize = 1024;
+    if name_len > MAX_NAME {
+        return None;
+    }
+    let len = name_len * if ctx.unicode { 2 } else { 1 };
+    let mut bytes = vec![0; len];
+    if looks_like_zlib(payload) {
+        ZlibDecoder::new(payload).read_exact(&mut bytes).ok()?;
+    } else {
+        bytes.copy_from_slice(payload.get(..len)?);
+    }
+    ByteReader::new(&bytes)
+        .read_fixed_str(name_len, ctx.unicode)
+        .ok()
+}
+
+/// A font that text objects and counters refer to by handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FontEntry {
+    pub handle: u32,
+    pub face: String,
+    /// Character height in pixels.
+    pub height: u32,
+    /// Weight from 100 to 900, where 400 is regular and 700 is bold.
+    pub weight: u32,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
+}
+
+/// Reads `FontBank` (`0x6667`), whose entries wrap a Windows `LOGFONT`.
+pub fn parse_font_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<FontEntry>> {
+    let mut r = ByteReader::new(bank_bytes);
+    let count = r.read_u32()? as usize;
+    let mut fonts = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let handle = reference_handle(r.read_u32()?, ctx);
+        let size = r.read_u32()? as usize;
+        let compressed = r.read_u32()? as usize;
+        let data = zlib_decompress(r.read_bytes(compressed)?, Some(size))?;
+        fonts.push(parse_log_font(&data, handle, ctx)?);
+    }
+    Ok(fonts)
+}
+
+fn parse_log_font(data: &[u8], handle: u32, ctx: &ParseContext) -> Result<FontEntry> {
+    const FACE_CHARS: usize = 32;
+    let mut r = ByteReader::new(data);
+    r.skip(12)?; // checksum, reference count, size
+    let height = r.read_i32()?.unsigned_abs();
+    r.skip(12)?; // width, escapement, orientation
+    let weight = r.read_u32()?;
+    let italic = r.read_u8()? != 0;
+    let underline = r.read_u8()? != 0;
+    let strikeout = r.read_u8()? != 0;
+    r.skip(5)?; // charset, precision, quality, pitch
+    let face = r.read_fixed_str(FACE_CHARS, ctx.unicode)?;
+    Ok(FontEntry {
+        handle,
+        face: face.split('\0').next().unwrap_or_default().to_owned(),
+        height,
+        weight,
+        italic,
+        underline,
+        strikeout,
+    })
 }
 
 /// Decodes a single indexed sound entry from `SoundBank` into its name + audio payload.
@@ -514,34 +638,37 @@ pub fn decode_sound(
         payload.to_vec()
     };
 
-    let name_bytes = (entry.name_len as usize) * if ctx.unicode { 2 } else { 1 };
-    let (name, audio_data) = if name_bytes <= decoded.len() {
-        let mut nr = ByteReader::new(&decoded[..name_bytes]);
-        let name = nr
-            .read_fixed_str(entry.name_len as usize, ctx.unicode)
-            .unwrap_or_else(|_| format!("sound_{}", entry.handle));
-        (name, decoded[name_bytes..].to_vec())
-    } else {
-        (format!("sound_{}", entry.handle), decoded)
-    };
+    let name_bytes = entry.name_len as usize * if ctx.unicode { 2 } else { 1 };
+    let audio_data = decoded.get(name_bytes..).unwrap_or(&decoded).to_vec();
 
     let extension = detect_audio_extension(&audio_data);
     Ok(DecodedSound {
         handle: entry.handle,
-        name,
+        name: entry.name.clone(),
         extension,
         data: audio_data,
     })
 }
 
-fn detect_audio_extension(data: &[u8]) -> &'static str {
+/// Some encoders pad the first MPEG frame with a few zero bytes.
+fn starts_with_mpeg_frame(data: &[u8]) -> bool {
+    const MAX_PADDING: usize = 64;
+    let padding = data
+        .iter()
+        .take(MAX_PADDING)
+        .take_while(|b| **b == 0)
+        .count();
+    matches!(data.get(padding..padding + 2), Some([0xFF, b]) if b & 0xE0 == 0xE0)
+}
+
+/// File extension for audio data, or `bin` when the format is not recognized.
+#[must_use]
+pub fn detect_audio_extension(data: &[u8]) -> &'static str {
     if data.starts_with(b"RIFF") {
         "wav"
     } else if data.starts_with(b"OggS") {
         "ogg"
-    } else if data.starts_with(b"ID3")
-        || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
-    {
+    } else if data.starts_with(b"ID3") || starts_with_mpeg_frame(data) {
         "mp3"
     } else if data.starts_with(b"fLaC") {
         "flac"
@@ -549,5 +676,94 @@ fn detect_audio_extension(data: &[u8]) -> &'static str {
         "mid"
     } else {
         "bin"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PixelLayout, detect_audio_extension, expand_runs};
+
+    #[test]
+    fn padded_mpeg_frames_are_mp3() {
+        assert_eq!(detect_audio_extension(&[0xFF, 0xFB, 0xB0]), "mp3");
+        assert_eq!(detect_audio_extension(&[0, 0, 0, 0xFF, 0xFB, 0xB0]), "mp3");
+        assert_eq!(detect_audio_extension(&[0; 80]), "bin");
+        assert_eq!(detect_audio_extension(&[]), "bin");
+    }
+
+    /// Every layout stores two rows of three pixels, the last of which is transparent.
+    fn decode(mode: u8, flags: u8, pixels: &[u8], premultiplied: bool) -> Vec<u8> {
+        let layout = PixelLayout::new(3, 2, mode, flags).unwrap();
+        assert_eq!(layout.size(), pixels.len());
+        layout.to_rgba(pixels, [9, 8, 7], premultiplied).unwrap()
+    }
+
+    #[test]
+    fn keyed_colors_are_transparent_and_only_24_bit_rows_are_padded() {
+        let row = [3, 2, 1, 6, 5, 4, 7, 8, 9, 0xEE, 0xEE, 0xEE];
+        let expected = [1, 2, 3, 255, 4, 5, 6, 255, 9, 8, 7, 0];
+        assert_eq!(decode(4, 0, &row.repeat(2), false), expected.repeat(2));
+
+        // Rows of 16-bit pixels are not padded.
+        let row = [0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x00];
+        let primaries = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
+        assert_eq!(decode(7, 0, &row.repeat(2), false), primaries.repeat(2));
+
+        let row = [3, 2, 1, 0, 6, 5, 4, 0, 7, 8, 9, 0];
+        assert_eq!(decode(8, 0x08, &row.repeat(2), true), expected.repeat(2));
+    }
+
+    #[test]
+    fn alpha_planes_follow_the_colors() {
+        let expected = [1, 2, 3, 255, 4, 5, 6, 128, 9, 8, 7, 0];
+        let alpha = [255, 128, 0, 0xEE].repeat(2);
+
+        let row = [3, 2, 1, 6, 5, 4, 7, 8, 9, 0xEE, 0xEE, 0xEE];
+        let pixels = [row.repeat(2), alpha.clone()].concat();
+        assert_eq!(decode(4, 0x10, &pixels, false), expected.repeat(2));
+
+        let row = [3, 2, 1, 0, 6, 5, 4, 0, 7, 8, 9, 0];
+        let pixels = [row.repeat(2), alpha].concat();
+        assert_eq!(decode(8, 0x18, &pixels, true), expected.repeat(2));
+    }
+
+    #[test]
+    fn inline_alpha_can_be_premultiplied() {
+        let pixels = [3, 2, 1, 255, 0, 64, 128, 128, 0, 0, 0, 0].repeat(2);
+        let straight = [1, 2, 3, 255, 128, 64, 0, 128, 0, 0, 0, 0].repeat(2);
+        let restored = [1, 2, 3, 255, 255, 128, 0, 128, 0, 0, 0, 0].repeat(2);
+        assert_eq!(decode(8, 0x98, &pixels, false), straight);
+        assert_eq!(decode(8, 0x98, &pixels, true), restored);
+    }
+
+    #[test]
+    fn compressed_and_bare_pixels_are_told_apart() {
+        let layout = PixelLayout::new(3, 2, 8, 0x08).unwrap();
+        let pixels = [5; 24];
+        let packed = lz4_flex::block::compress_prepend_size(&pixels);
+        assert_eq!(*layout.unpack(&packed).unwrap(), pixels);
+        assert_eq!(*layout.unpack(&pixels).unwrap(), pixels);
+        assert!(layout.to_rgba(&pixels[..20], [0; 3], false).is_err());
+    }
+
+    /// Projects store a magenta key as `F8 00 F8` along with 16-bit pixels.
+    #[test]
+    fn color_keys_match_16_bit_pixels() {
+        let layout = PixelLayout::new(2, 1, 7, 0).unwrap();
+        let rgba = layout
+            .to_rgba(&[0x1F, 0xF8, 0x1F, 0xF0], [0xF8, 0, 0xF8], false)
+            .unwrap();
+        assert_eq!(rgba, [255, 0, 255, 0, 246, 0, 255, 255]);
+    }
+
+    #[test]
+    fn expands_runs_and_literals() {
+        let runs = [3, 1, 2, 0x82, 3, 4, 5, 6, 0];
+        assert_eq!(
+            expand_runs(&runs, 2, 10).unwrap(),
+            [1, 2, 1, 2, 1, 2, 3, 4, 5, 6]
+        );
+        // The end marker is missing.
+        assert!(expand_runs(&runs[..3], 2, 10).is_err());
     }
 }

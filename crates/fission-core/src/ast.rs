@@ -54,8 +54,20 @@ pub struct ExtensionInfo {
     pub sub_type: String,
 }
 
+impl ExtensionInfo {
+    /// File name of the extension module, always ending in `.mfx`.
+    #[must_use]
+    pub fn module_name(&self) -> String {
+        if self.name.to_ascii_lowercase().ends_with(".mfx") {
+            self.name.clone()
+        } else {
+            format!("{}.mfx", self.name)
+        }
+    }
+}
+
 /// Object definition (Active, Backdrop, Counter, String, Extension, etc.).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ObjectInfo {
     pub handle: u16,
     pub object_type: i16,
@@ -71,7 +83,136 @@ pub struct ObjectInfo {
     pub initial_paragraphs: Vec<String>,
     pub counter_initial: Option<i32>,
     pub shader_index: Option<i32>,
+    /// Whether the object is shown when its frame starts.
+    pub visible_at_start: bool,
+    /// What the object looks like, for the types whose appearance is understood.
+    pub visual: Option<ObjectVisual>,
     pub common_size: usize,
+}
+
+impl ObjectInfo {
+    /// Number of the built-in ink effect, where 0 is none, 1 semi-transparent, and 9 add.
+    #[must_use]
+    pub const fn ink_effect_number(&self) -> u16 {
+        (self.ink_effect & 0x0FFF) as u16
+    }
+
+    /// How opaque the object starts out, from 0 to 1.
+    #[must_use]
+    pub fn opacity(&self) -> f32 {
+        const SEMI_TRANSPARENT: u16 = 1;
+        let param = self.ink_effect_param;
+        match (self.ink_effect_number(), param) {
+            // The classic effect counts transparency from 0 to 128.
+            (SEMI_TRANSPARENT, 0..=128) => 1.0 - param as f32 / 128.0,
+            (_, 0) => 1.0,
+            _ => (param >> 24) as f32 / 255.0,
+        }
+    }
+}
+
+/// How an object is drawn. Images are referenced by bank handle.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind")]
+pub enum ObjectVisual {
+    Backdrop {
+        width: u32,
+        height: u32,
+        image: u16,
+    },
+    QuickBackdrop {
+        width: u32,
+        height: u32,
+        border_size: u16,
+        border_color: u32,
+        shape: BackdropShape,
+        fill: BackdropFill,
+    },
+    Active {
+        animations: Vec<Animation>,
+    },
+    Text {
+        width: u32,
+        height: u32,
+        font: u16,
+        color: u32,
+    },
+    Counter {
+        width: u32,
+        height: u32,
+        display: CounterDisplay,
+        /// Digits `0`-`9` then `-`, `+`, `.`, `e` for numbers; otherwise animation steps.
+        images: Vec<u16>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum BackdropShape {
+    Line,
+    Rectangle,
+    Ellipse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind")]
+pub enum BackdropFill {
+    None,
+    Solid { color: u32 },
+    Gradient { from: u32, to: u32, vertical: bool },
+    Image { image: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum CounterDisplay {
+    Hidden,
+    Numbers,
+    VerticalBar,
+    HorizontalBar,
+    Animation,
+    Text,
+}
+
+/// One animation sequence of an Active object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Animation {
+    /// Sequence number; see [`animation_name`](crate::format::animation_name).
+    pub index: u16,
+    pub directions: Vec<AnimationDirection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AnimationDirection {
+    /// Direction from 0 (right), counting counterclockwise in 32 steps.
+    pub direction: u8,
+    /// Speed from 0 to 100, where 100 shows one image per tick.
+    pub min_speed: u8,
+    pub max_speed: u8,
+    /// Number of times the sequence plays, or 0 to loop forever.
+    pub repeat: u16,
+    /// Frame to return to when looping.
+    pub back_to: u16,
+    /// Image handles.
+    pub frames: Vec<u16>,
+}
+
+impl ObjectVisual {
+    /// The image shown before any event runs.
+    #[must_use]
+    pub fn first_image(&self) -> Option<u16> {
+        match self {
+            Self::Backdrop { image, .. }
+            | Self::QuickBackdrop {
+                fill: BackdropFill::Image { image },
+                ..
+            } => Some(*image),
+            Self::Active { animations } => animations
+                .iter()
+                .flat_map(|a| &a.directions)
+                .find_map(|d| d.frames.first().copied()),
+            Self::Counter { images, .. } => images.first().copied(),
+            Self::QuickBackdrop { .. } | Self::Text { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,13 +236,48 @@ pub struct BinaryFileEntry {
     pub data_size: usize,
 }
 
-/// A compiled shader in `ShaderBank` (`0x2243` / `0x225A`).
+/// A pixel shader assembled from the primary (`0x2243`) and DirectX 9 (`0x225A`) shader banks.
 #[derive(Debug, Clone, Serialize)]
 pub struct ShaderEntry {
     pub index: usize,
+    /// File name, or an empty string when the build stripped it.
     pub name: String,
-    pub code: String,
+    /// HLSL source, when either bank carries it.
+    pub source: Option<String>,
+    /// Compiled DirectX 11 variants (`DXBC` containers).
+    #[serde(skip)]
+    pub bytecode: Vec<Vec<u8>>,
+    /// What the first compiled variant says about itself.
+    pub reflection: Option<DxbcInfo>,
+    /// Whether the shader samples the background behind the object.
+    pub uses_background: bool,
     pub parameters: Vec<ShaderParam>,
+}
+
+impl ShaderEntry {
+    /// File name, falling back to the bank index when the build stripped it.
+    #[must_use]
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("Shader#{}", self.index)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Metadata read from a compiled `DXBC` container without disassembling it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DxbcInfo {
+    /// Shader model such as `ps_4_0`.
+    pub shader_model: Option<String>,
+    /// Four-character code of every part in the container.
+    pub parts: Vec<String>,
+    pub instruction_count: Option<u32>,
+    /// Textures, samplers, and constant buffers bound by name.
+    pub resources: Vec<String>,
+    /// Constant buffer variables.
+    pub constants: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +287,7 @@ pub struct ShaderParam {
 }
 
 /// Parsed Frame (`0x3333`) with layers, instances, qualifiers, and events.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Frame {
     pub index: usize,
     pub handle: u16,
@@ -132,6 +308,13 @@ pub struct FrameLayer {
     pub flags: u32,
     pub x_coeff: f32,
     pub y_coeff: f32,
+}
+
+impl FrameLayer {
+    #[must_use]
+    pub const fn is_hidden_at_start(&self) -> bool {
+        (self.flags & 0x0002_0000) != 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,6 +346,64 @@ pub struct FrameEvents {
     pub events: Vec<Event>,
 }
 
+impl FrameEvents {
+    /// Replaces every reference to an object, for sheets that number objects their own way.
+    pub fn renumber_objects(&mut self, new_handle: impl Fn(u16) -> u16) {
+        let subject = |object_type: i16, handle: &mut u16| {
+            // Negative types are not objects; the player type stores the player here.
+            if object_type >= 0 {
+                *handle = new_handle(*handle);
+            }
+        };
+        for event in &mut self.events {
+            for condition in &mut event.conditions {
+                subject(condition.object_type, &mut condition.object_info);
+            }
+            for action in &mut event.actions {
+                subject(action.object_type, &mut action.object_info);
+            }
+            let conditions = event.conditions.iter_mut().map(|c| &mut c.parameters);
+            let actions = event.actions.iter_mut().map(|a| &mut a.parameters);
+            for parameter in conditions.chain(actions).flatten() {
+                match &mut parameter.value {
+                    ParameterValue::Object {
+                        object_type,
+                        object_info,
+                        ..
+                    } => subject(*object_type, object_info),
+                    ParameterValue::Position(placement) => placement.renumber(&new_handle),
+                    ParameterValue::Create {
+                        object_info,
+                        placement,
+                    }
+                    | ParameterValue::Shoot {
+                        object_info,
+                        placement,
+                        ..
+                    } => {
+                        *object_info = new_handle(*object_info);
+                        placement.renumber(&new_handle);
+                    }
+                    ParameterValue::ObjectScope { object_infos } => {
+                        for handle in object_infos {
+                            *handle = new_handle(*handle);
+                        }
+                    }
+                    ParameterValue::Expressions { tokens, .. } => {
+                        for token in tokens {
+                            // Type 0 marks operators here.
+                            if is_object(token.object_type) {
+                                token.object_info = new_handle(token.object_info);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 /// A single event line (`Conditions -> Actions`) in a frame's Event Sheet.
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
@@ -180,9 +421,21 @@ impl Event {
         (self.flags & 0x8000) != 0
     }
 
+    /// True when this event runs the child events that follow it.
     #[must_use]
-    pub const fn has_children(&self) -> bool {
-        (self.flags & 0x0040) != 0
+    pub fn has_children(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| (a.object_type, a.num) == RUN_CHILD_EVENTS)
+    }
+
+    /// True for the marker that closes a run of child events. Its actions belong to the parent and
+    /// run after the children.
+    #[must_use]
+    pub fn ends_children(&self) -> bool {
+        self.conditions
+            .first()
+            .is_some_and(|c| (c.object_type, c.num) == END_CHILD_EVENTS)
     }
 
     #[must_use]
@@ -195,6 +448,15 @@ impl Event {
         (self.flags & 0x0001) != 0
     }
 }
+
+/// `(object_type, num)` of the action that runs an event's children.
+pub const RUN_CHILD_EVENTS: (i16, i16) = (-1, 43);
+/// `(object_type, num)` of the condition that closes a run of child events.
+pub const END_CHILD_EVENTS: (i16, i16) = (-1, -42);
+/// `(object_type, num)` of the condition that restores the parent's object selection.
+pub const INHERIT_SELECTION: (i16, i16) = (-1, -43);
+/// `(object_type, num)` of the placeholder action stored on structural events.
+pub const NO_OPERATION: (i16, i16) = (-1, 0);
 
 /// A condition inside an `Event`.
 #[derive(Debug, Clone, Serialize)]
@@ -230,6 +492,26 @@ pub struct Parameter {
     pub value: ParameterValue,
 }
 
+/// Placement shared by position, create, and shoot parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Placement {
+    /// `ObjectInfo` handle the coordinates are relative to, or `None` for absolute placement.
+    pub relative_to: Option<u16>,
+    pub flags: u16,
+    pub x: i16,
+    pub y: i16,
+    pub slope: i16,
+    pub angle: i16,
+    pub direction: i32,
+    pub layer: i16,
+}
+
+impl Placement {
+    fn renumber(&mut self, new_handle: impl Fn(u16) -> u16) {
+        self.relative_to = self.relative_to.map(new_handle);
+    }
+}
+
 /// Decoded parameter payload.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", content = "value")]
@@ -246,37 +528,44 @@ pub enum ParameterValue {
     },
     Short(i16),
     Int(i32),
-    DoubleShort(i16, i16),
     String(String),
     Color(u32),
+    /// Index of an application-wide Global Value.
+    GlobalValue(u16),
+    /// Index of an application-wide Global String.
+    GlobalString(u16),
+    /// Index of an Alterable Value on the owning object.
+    AlterableValue(u16),
+    /// Index of an Alterable String on the owning object.
+    AlterableString(u16),
+    /// Fast loop referenced by number because the build stripped its name.
+    Loop(u16),
+    /// Windows virtual-key code.
+    Key(u16),
+    /// Bitmask of joystick directions and buttons.
+    Joystick(u16),
+    /// Target frame, identified by handle.
+    Frame(u16),
+    /// Animation sequence number.
+    Animation(u16),
+    /// Bitmask of the 32 object directions.
+    Directions(u32),
+    /// Built-in ink effect number, or `0x1000 | shader index`.
+    Effect(u16),
     Sample {
         handle: u16,
         flags: u16,
         name: String,
     },
-    Position {
-        object_info_parent: u16,
-        flags: u16,
-        x: i16,
-        y: i16,
-        slope: i16,
-        angle: i16,
-        direction: i32,
-        type_parent: i16,
-        object_info_list: i16,
-        layer: i16,
-    },
+    Position(Placement),
     Create {
         object_info: u16,
-        object_info_list: i16,
-        x: i16,
-        y: i16,
-        layer: i16,
+        placement: Placement,
     },
     Shoot {
         object_info: u16,
-        object_info_list: i16,
         speed: i16,
+        placement: Placement,
     },
     Zone {
         x1: i16,
@@ -289,7 +578,7 @@ pub enum ParameterValue {
         compteur: i32,
     },
     Click {
-        button: i8,
+        button: u8,
         double_click: bool,
     },
     Group {
@@ -301,14 +590,24 @@ pub enum ParameterValue {
         pointer: i32,
         id: u16,
     },
+    /// A comment line. Only project files have them, and they store the text separately.
+    Comment {
+        id: u16,
+    },
     Expressions {
         comparison: i16,
         tokens: Vec<ExpressionToken>,
     },
-    Variables {
+    /// Flag and Alterable Value tests that 2.5+ merges into one condition.
+    PackedTests {
+        /// Bit `n` set means flag `n` is tested.
+        flag_mask: u32,
+        /// Required state of each tested flag.
+        flag_states: u32,
         entries: Vec<PackedVariableEntry>,
     },
-    ChildEvent {
+    /// Objects whose selection is passed from a parent event to its child events.
+    ObjectScope {
         object_infos: Vec<u16>,
     },
     Extension {
@@ -323,12 +622,11 @@ pub enum ParameterValue {
     },
 }
 
-/// Entry inside a Fusion 2.5+ packed variable comparison (`code == 68`).
+/// One Alterable Value comparison inside [`ParameterValue::PackedTests`].
 #[derive(Debug, Clone, Serialize)]
 pub struct PackedVariableEntry {
-    pub index: i32,
-    pub comparison: u8,
-    pub is_global: bool,
+    pub index: u32,
+    pub comparison: i16,
     pub value: ScalarValue,
 }
 
@@ -352,6 +650,12 @@ pub enum ExpressionData {
     Short(i16),
     VariableIndex(u16),
     ExtensionShort(i16),
+}
+
+/// Object types that carry Alterable Values, flags, and the shared object ACEs.
+#[must_use]
+pub const fn is_object(object_type: i16) -> bool {
+    object_type >= 2
 }
 
 /// Returns the human-readable built-in name for a Clickteam `ObjectType` ID.

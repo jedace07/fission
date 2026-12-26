@@ -1,0 +1,12 @@
+# Names marked as inferred describe how games use the extension.
+# They are not the wording shown in the Fusion editor.
+extension = "kcmouse.mfx"
+inferred = true
+
+[actions]
+0 = "Set X position to %0"
+1 = "Set Y position to %0"
+
+[expressions]
+0 = "XPosition"
+1 = "YPosition"

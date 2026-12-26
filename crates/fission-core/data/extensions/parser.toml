@@ -1,0 +1,19 @@
+# Names marked as inferred describe how games use the extension.
+# They are not the wording shown in the Fusion editor.
+extension = "parser.mfx"
+inferred = true
+
+[actions]
+0 = "Set string to %0"
+5 = "Reset delimiters"
+6 = "Add delimiter %0"
+7 = "Set delimiter %0 at index %1"
+
+[expressions]
+0 = "String$"
+10 = "Replace$("
+24 = "ElementCount"
+29 = "Element$("
+30 = "FirstElement$"
+31 = "LastElement$"
+41 = "MD5$"

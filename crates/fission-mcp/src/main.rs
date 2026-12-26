@@ -47,8 +47,9 @@ impl FissionServer {
 }
 
 fn json_ok(value: &Value) -> Result<CallToolResult, McpError> {
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    // Indentation would only cost the client tokens.
+    let text =
+        serde_json::to_string(value).map_err(|e| McpError::internal_error(e.to_string(), None))?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
@@ -69,6 +70,13 @@ struct FrameArgs {
     project_id: String,
     /// Zero-based frame index.
     frame_index: usize,
+    /// Only list instances of objects whose name contains this, ignoring case.
+    filter: Option<String>,
+    /// First instance to return.
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_limit_100")]
+    limit: usize,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -159,8 +167,10 @@ struct ExportAssetArgs {
     project_id: String,
     /// Asset kind: `"image"` (writes PNG) or `"sound"` (writes WAV/OGG/MP3).
     kind: String,
-    /// Zero-based index from `list_assets`.
-    index: usize,
+    /// Zero-based index from `list_assets`. Give either this or `handle`.
+    index: Option<usize>,
+    /// Handle that objects and events refer to the asset by, such as an animation frame.
+    handle: Option<u32>,
     /// Destination file path on disk.
     output_path: String,
 }
@@ -302,7 +312,7 @@ impl FissionServer {
     }
 
     #[tool(
-        description = "Get detailed frame layout: layers, placed object instances (with resolved names), and qualifiers."
+        description = "Get a frame's layout: layers, qualifiers, and a page of the placed object instances in drawing order within their layer (with resolved names)."
     )]
     fn get_frame(
         &self,
@@ -315,31 +325,45 @@ impl FissionServer {
                 None,
             )
         })?;
-        let instances: Vec<Value> = frame
+        let needle = args.filter.unwrap_or_default().to_lowercase();
+        let matching: Vec<_> = frame
             .instances
             .iter()
             .map(|inst| {
-                let obj_name = proj
-                    .object_by_handle(inst.object_info)
-                    .map(|o| o.name.as_str());
+                let object = proj.object_by_handle(inst.object_info);
+                (inst, object.map(|o| o.name.as_str()))
+            })
+            .filter(|(_, name)| {
+                needle.is_empty() || name.is_some_and(|n| n.to_lowercase().contains(&needle))
+            })
+            .collect();
+        let instances: Vec<Value> = matching
+            .iter()
+            .skip(args.offset)
+            .take(args.limit.min(1000))
+            .map(|(inst, name)| {
                 json!({
                     "handle": inst.handle,
                     "object_info": inst.object_info,
-                    "object_name": obj_name,
+                    "object_name": name,
                     "x": inst.x,
                     "y": inst.y,
                     "layer": inst.layer,
                 })
             })
             .collect();
+        // Stored as 0x00BBGGRR.
+        let [red, green, blue, _] = frame.background_color.to_le_bytes();
         json_ok(&json!({
             "index": frame.index,
             "handle": frame.handle,
             "name": frame.name,
             "width": frame.width,
             "height": frame.height,
-            "background_color": format!("#{:06x}", frame.background_color & 0x00FF_FFFF),
+            "background_color": format!("#{red:02x}{green:02x}{blue:02x}"),
             "layers": frame.layers,
+            "instance_total": matching.len(),
+            "offset": args.offset,
             "instances": instances,
             "qualifiers": frame.events.qualifiers,
             "event_count": frame.events.events.len(),
@@ -386,7 +410,7 @@ impl FissionServer {
     }
 
     #[tool(
-        description = "Get full metadata for a single object by handle (alterable values/strings, flags, qualifiers, initial paragraphs/counter)."
+        description = "Get full metadata for a single object by handle: alterable values/strings, flags, qualifiers, initial text/counter, and appearance. Animation frames are image handles for export_asset."
     )]
     fn get_object(
         &self,
@@ -429,16 +453,12 @@ impl FissionServer {
             .extensions()
             .iter()
             .map(|ext| {
-                let mfx = if ext.name.to_ascii_lowercase().ends_with(".mfx") {
-                    ext.name.clone()
-                } else {
-                    format!("{}.mfx", ext.name)
-                };
+                let mfx = ext.module_name();
                 let packed = proj.package().container().find_packed_file(&mfx).is_some();
                 let schema = schemas.get(&ext.object_type).map(|s| {
                     json!({
                         "source": s.source,
-                        "conditions": s.conditions.len() / 2,
+                        "conditions": s.conditions.len(),
                         "actions": s.actions.len(),
                         "expressions": s.expressions.len(),
                     })
@@ -486,7 +506,7 @@ impl FissionServer {
         } else {
             let mut text = String::new();
             for ev in slice {
-                text.push_str(&format_event(&proj, ev));
+                text.push_str(&format_event(proj.as_ref(), ev));
             }
             json_ok(&json!({
                 "frame_index": frame.index,
@@ -523,7 +543,7 @@ impl FissionServer {
 
         'outer: for frame in frames_iter {
             for ev in &frame.events.events {
-                let rendered = format_event(&proj, ev);
+                let rendered = format_event(proj.as_ref(), ev);
                 if rendered.to_ascii_lowercase().contains(&needle) {
                     matches.push(json!({
                         "frame_index": frame.index,
@@ -602,7 +622,7 @@ impl FissionServer {
                     proj.frames()
                         .get(h.frame_index)
                         .and_then(|f| f.events.events.get(h.event_index))
-                        .map(|ev| format_event(&proj, ev))
+                        .map(|ev| format_event(proj.as_ref(), ev))
                 } else {
                     None
                 };
@@ -632,7 +652,7 @@ impl FissionServer {
     }
 
     #[tool(
-        description = "List packed native binaries (mmfs2.dll, *.mfx), embedded binary files, shaders, and top-level chunks."
+        description = "List packed native binaries (mmfs2.dll, *.mfx), embedded binary files, and shaders."
     )]
     fn list_packed_files(
         &self,
@@ -646,7 +666,10 @@ impl FissionServer {
                 json!({
                     "index": s.index,
                     "name": s.name,
-                    "code_len": s.code.len(),
+                    "source_len": s.source.as_ref().map(String::len),
+                    "bytecode_variants": s.bytecode.len(),
+                    "uses_background": s.uses_background,
+                    "reflection": s.reflection,
                     "parameter_count": s.parameters.len(),
                 })
             })
@@ -655,8 +678,18 @@ impl FissionServer {
             "packed_files": proj.package().packed_files(),
             "binary_files": proj.binary_files(),
             "shaders": shaders,
-            "chunks": proj.package().chunks(),
         }))
+    }
+
+    #[tool(
+        description = "List the project's top-level CCN chunks, for low-level format inspection with inspect_raw_chunk."
+    )]
+    fn list_chunks(
+        &self,
+        Parameters(args): Parameters<ProjectIdArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let proj = self.get_project(&args.project_id)?;
+        json_ok(&json!({ "chunks": proj.package().chunks() }))
     }
 
     #[tool(
@@ -752,6 +785,25 @@ impl FissionServer {
         Parameters(args): Parameters<ExportAssetArgs>,
     ) -> Result<CallToolResult, McpError> {
         let proj = self.get_project(&args.project_id)?;
+        let kind = args.kind.to_ascii_lowercase();
+        let index = match (args.index, args.handle) {
+            (Some(index), None) => index,
+            (None, Some(handle)) => if kind.starts_with("image") {
+                proj.image_index(handle)
+            } else {
+                let mut sounds = proj.sound_entries().iter();
+                sounds.position(|s| s.handle == handle)
+            }
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("no {kind} has handle {handle}"), None)
+            })?,
+            _ => {
+                return Err(McpError::invalid_params(
+                    "give either index or handle, but not both",
+                    None,
+                ));
+            }
+        };
         let dest = PathBuf::from(&args.output_path);
         if let Some(parent) = dest.parent()
             && !parent.as_os_str().is_empty()
@@ -760,10 +812,10 @@ impl FissionServer {
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         }
 
-        match args.kind.to_ascii_lowercase().as_str() {
+        match kind.as_str() {
             "image" | "images" => {
                 let img = proj
-                    .decode_image_by_index(args.index)
+                    .decode_image_by_index(index)
                     .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
                 let png = img
                     .to_png_bytes()
@@ -781,7 +833,7 @@ impl FissionServer {
             }
             "sound" | "sounds" => {
                 let snd = proj
-                    .decode_sound_by_index(args.index)
+                    .decode_sound_by_index(index)
                     .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
                 fs::write(&dest, &snd.data)
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;

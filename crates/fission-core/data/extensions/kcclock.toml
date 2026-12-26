@@ -1,0 +1,11 @@
+# Names marked as inferred describe how games use the extension.
+# They are not the wording shown in the Fusion editor.
+extension = "kcclock.mfx"
+inferred = true
+
+[expressions]
+2 = "Hours"
+3 = "Minutes"
+5 = "DayOfMonth"
+6 = "Month"
+7 = "Year"

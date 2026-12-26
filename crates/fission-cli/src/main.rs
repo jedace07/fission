@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -6,6 +7,20 @@ use clap::{Parser, Subcommand};
 use fission_core::format::{format_event, format_frame_events};
 use fission_core::xref::XrefTarget;
 use fission_core::{Package, Project};
+
+/// Like the standard macro, but a closed pipe (`fission events … | head`) ends the program quietly.
+macro_rules! println {
+    ($($arg:tt)*) => {
+        $crate::print_line(format_args!($($arg)*))
+    };
+}
+
+fn print_line(line: std::fmt::Arguments<'_>) {
+    match writeln!(std::io::stdout(), "{line}") {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        result => result.expect("standard output is writable"),
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -120,11 +135,6 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            if let Some(io_err) = err.downcast_ref::<std::io::Error>()
-                && io_err.kind() == std::io::ErrorKind::BrokenPipe
-            {
-                return ExitCode::SUCCESS;
-            }
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
@@ -362,11 +372,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "HANDLE", "OTYPE", "NAME", "PACKED"
                 );
                 for ext in proj.extensions() {
-                    let mfx = if ext.name.to_ascii_lowercase().ends_with(".mfx") {
-                        ext.name.clone()
-                    } else {
-                        format!("{}.mfx", ext.name)
-                    };
+                    let mfx = ext.module_name();
                     let packed = proj.package().container().find_packed_file(&mfx).is_some();
                     let ace_info = schemas.get(&ext.object_type).map_or_else(
                         || "-".to_string(),
@@ -374,7 +380,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             format!(
                                 "{} (C:{} A:{} E:{})",
                                 s.source,
-                                s.conditions.len() / 2,
+                                s.conditions.len(),
                                 s.actions.len(),
                                 s.expressions.len()
                             )
@@ -503,18 +509,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let mut ok = 0usize;
                 for i in 0..max_n {
                     if let Ok(snd) = proj.decode_sound_by_index(i) {
-                        let safe: String = snd
-                            .name
-                            .chars()
-                            .map(|c| {
-                                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
-                                    c
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
-                        let fname = format!("{:04}_{}.{}", snd.handle, safe.trim(), snd.extension);
+                        let fname = sound_file_name(snd.handle, &snd.name, snd.extension);
                         fs::write(dir.join(fname), snd.data)?;
                         ok += 1;
                     }
@@ -525,8 +520,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let dir = output.join("shaders");
                 fs::create_dir_all(&dir)?;
                 for sh in proj.shaders() {
-                    let safe: String = sh
-                        .name
+                    let label = sh.label();
+                    let stem: String = label
+                        .strip_suffix(".fx")
+                        .unwrap_or(&label)
                         .chars()
                         .map(|c| {
                             if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -536,7 +533,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         })
                         .collect();
-                    fs::write(dir.join(format!("{:03}_{safe}.fx", sh.index)), &sh.code)?;
+                    let stem = format!("{:03}_{stem}", sh.index);
+                    if let Some(source) = &sh.source {
+                        fs::write(dir.join(format!("{stem}.fx")), source)?;
+                    }
+                    for (variant, code) in sh.bytecode.iter().enumerate() {
+                        fs::write(dir.join(format!("{stem}.{variant}.dxbc")), code)?;
+                    }
                 }
                 println!(
                     "Dumped {} shaders to {}",
@@ -547,4 +550,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn sound_file_name(handle: u32, name: &str, extension: &str) -> String {
+    let safe = name.replace(
+        |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | ' '),
+        "_",
+    );
+    format!("{handle:04}_{}.{extension}", safe.trim())
 }

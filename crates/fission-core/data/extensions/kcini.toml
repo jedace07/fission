@@ -1,0 +1,25 @@
+extension = "kcini.mfx"
+
+[actions]
+0 = "Set current group to %0"
+1 = "Set current item to %0"
+2 = "Set value to %0"
+3 = "Save position of %0"
+4 = "Load position of %0"
+5 = "Set string to %0"
+6 = "Set current file to %0"
+7 = "Set value of item %0 to %1"
+8 = "Set value of group %0, item %1 to %2"
+9 = "Set string of item %0 to %1"
+10 = "Set string of group %0, item %1 to %2"
+11 = "Delete item %0"
+12 = "Delete group %0, item %1"
+13 = "Delete group %0"
+
+[expressions]
+0 = "Value"
+1 = "String$"
+2 = "ItemValue("
+3 = "GroupItemValue("
+4 = "ItemString$("
+5 = "GroupItemString$("

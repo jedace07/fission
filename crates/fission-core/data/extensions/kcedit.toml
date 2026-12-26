@@ -1,0 +1,10 @@
+# Names marked as inferred describe how games use the extension.
+# They are not the wording shown in the Fusion editor.
+extension = "kcedit.mfx"
+inferred = true
+
+[actions]
+4 = "Set text to %0"
+
+[expressions]
+0 = "Text$"

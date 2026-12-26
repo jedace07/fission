@@ -265,6 +265,40 @@ impl Container {
             .iter()
             .find(|e| e.name.eq_ignore_ascii_case(name))
     }
+
+    /// Reads a runtime module such as `kcini.mfx`.
+    ///
+    /// Single-file builds pack their modules. Builds with external modules keep them next to the
+    /// data file or in one of its subdirectories, whose name the developer chooses.
+    #[must_use]
+    pub fn find_module(&self, name: &str) -> Option<Cow<'_, [u8]>> {
+        if let Some(entry) = self.find_packed_file(name) {
+            return self.extract_packed_file(entry).ok();
+        }
+        // The name comes from the opened file, so never let it address another directory.
+        if name.contains(['/', '\\', ':']) {
+            return None;
+        }
+        let root = self.data_path.parent()?;
+        let path = find_file_ignoring_case(root, name).or_else(|| {
+            std::fs::read_dir(root)
+                .ok()?
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .find_map(|e| find_file_ignoring_case(&e.path(), name))
+        })?;
+        std::fs::read(path).ok().map(Cow::Owned)
+    }
+}
+
+fn find_file_ignoring_case(directory: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .find(|e| {
+            e.file_name().eq_ignore_ascii_case(name) && e.file_type().is_ok_and(|t| t.is_file())
+        })
+        .map(|e| e.path())
 }
 
 /// Computes the end of the last PE section on disk (the start of any PE overlay).

@@ -1,6 +1,6 @@
 use crate::ast::{
     Action, Condition, Event, ExpressionData, ExpressionToken, FrameEvents, PackedVariableEntry,
-    Parameter, ParameterValue, Qualifier, ScalarValue,
+    Parameter, ParameterValue, Placement, Qualifier, ScalarValue, is_object,
 };
 use crate::chunks::ParseContext;
 use crate::error::Result;
@@ -41,15 +41,8 @@ pub fn parse_frame_events(data: &[u8], ctx: &ParseContext) -> Result<FrameEvents
             }
             b"ERev" => {
                 let block_size = r.read_u32()? as usize;
-                let block_end = (r.position() + block_size).min(r.len());
-                while r.position() + 6 <= block_end {
-                    let ev_index = fe.events.len();
-                    match parse_event(&mut r, ev_index, block_end, ctx, &mut fe.qualifiers) {
-                        Ok(Some(ev)) => fe.events.push(ev),
-                        Ok(None) | Err(_) => break,
-                    }
-                }
-                let _ = r.seek(block_end);
+                let block = r.read_bytes(block_size.min(r.remaining()))?;
+                parse_event_block(block, ctx, &mut fe);
             }
             b"ERop" => {
                 if r.remaining() >= 4 {
@@ -62,6 +55,18 @@ pub fn parse_frame_events(data: &[u8], ctx: &ParseContext) -> Result<FrameEvents
     }
 
     Ok(fe)
+}
+
+/// Appends the events stored back to back in `block`, stopping at the first one that is malformed.
+pub fn parse_event_block(block: &[u8], ctx: &ParseContext, events: &mut FrameEvents) {
+    let mut r = ByteReader::new(block);
+    while r.remaining() >= 6 {
+        let index = events.events.len();
+        match parse_event(&mut r, index, block.len(), ctx, &mut events.qualifiers) {
+            Ok(Some(event)) => events.events.push(event),
+            Ok(None) | Err(_) => break,
+        }
+    }
 }
 
 fn parse_event(
@@ -172,6 +177,10 @@ fn parse_condition(
         }
         parameters.push(parse_parameter(r, end, ctx)?);
     }
+    if parameters.is_empty() && r.position() < end {
+        let inlined = &r.as_slice()[r.position()..end];
+        parameters = inlined_condition_operands(object_type, num, event_flags, inlined);
+    }
 
     r.seek(end)?;
     Ok(Condition {
@@ -230,6 +239,10 @@ fn parse_action(
         }
         parameters.push(parse_parameter(r, end, ctx)?);
     }
+    if parameters.is_empty() && r.position() < end {
+        let inlined = &r.as_slice()[r.position()..end];
+        parameters = inlined_action_operands(object_type, num, event_flags, inlined);
+    }
 
     r.seek(end)?;
     Ok(Action {
@@ -241,6 +254,170 @@ fn parse_action(
         other_flags,
         def_type,
         parameters,
+    })
+}
+
+/// Bit of the build 296+ flags byte that marks an inlined operand as `f64` instead of `i32`.
+const INLINED_DOUBLE: u8 = 0x08;
+
+/// Rebuilds the parameters of a build 296+ condition whose constant operands were stored inline.
+///
+/// - Alterable Value tests (`-42` integer, `-43` double): `comparison: u16`, `index: u32`, value.
+/// - Global Value tests (`-28..=-33`): `index: u32`, `value: i32`; the comparison is implied by the
+///   condition number.
+fn inlined_condition_operands(
+    object_type: i16,
+    num: i16,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<Parameter> {
+    let mut r = ByteReader::new(payload);
+    let operands = match (object_type, num) {
+        (t, -43 | -42) if is_object(t) => r.read_i16().and_then(|comparison| {
+            let index = r.read_u32()?;
+            let value = read_inlined_value(&mut r, flags)?;
+            Ok((AT_ALTERABLE_VALUE, index, comparison, value))
+        }),
+        (-1, -39..=-28) => r.read_u32().and_then(|index| {
+            let value = read_inlined_value(&mut r, flags)?;
+            Ok((AT_GLOBAL_VALUE, index, global_comparison(num), value))
+        }),
+        _ => return raw_operands(payload),
+    };
+    match operands {
+        Ok((kind, index, comparison, value)) => {
+            vec![kind(index as u16), literal_parameter(23, comparison, value)]
+        }
+        Err(_) => raw_operands(payload),
+    }
+}
+
+/// Rebuilds the parameters of a build 296+ action whose constant operands were stored inline.
+///
+/// - Alterable Value (`31..=33`) and Global Value (`27..=38`) assignments: `index: u32`, value.
+/// - Group activation (`6`, `7`): `group id: u16`.
+/// - Effect selection (object `63`, frame `32`): `effect: u16`.
+fn inlined_action_operands(
+    object_type: i16,
+    num: i16,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<Parameter> {
+    let mut r = ByteReader::new(payload);
+    let assignment = match (object_type, num) {
+        (t, 31..=33) if is_object(t) => Some((AT_ALTERABLE_VALUE, flags)),
+        // The global value variants encode the operand type in the action number instead.
+        (-1, 29 | 30 | 33 | 34 | 37 | 38) => Some((AT_GLOBAL_VALUE, INLINED_DOUBLE)),
+        (-1, 27..=36) => Some((AT_GLOBAL_VALUE, 0)),
+        _ => None,
+    };
+    if let Some((kind, flags)) = assignment {
+        return match r
+            .read_u32()
+            .and_then(|index| Ok((index, read_inlined_value(&mut r, flags)?)))
+        {
+            Ok((index, value)) => vec![kind(index as u16), literal_parameter(22, 0, value)],
+            Err(_) => raw_operands(payload),
+        };
+    }
+    match (object_type, num, r.read_u16()) {
+        (-1, 6 | 7, Ok(id)) => vec![Parameter {
+            code: 39,
+            value: ParameterValue::GroupPointer { pointer: 0, id },
+        }],
+        (-3, 32, Ok(effect)) => vec![effect_parameter(effect)],
+        (t, 63, Ok(effect)) if is_object(t) => vec![effect_parameter(effect)],
+        _ => raw_operands(payload),
+    }
+}
+
+const AT_ALTERABLE_VALUE: fn(u16) -> Parameter = |index| Parameter {
+    code: 50,
+    value: ParameterValue::AlterableValue(index),
+};
+
+const AT_GLOBAL_VALUE: fn(u16) -> Parameter = |index| Parameter {
+    code: 49,
+    value: ParameterValue::GlobalValue(index),
+};
+
+const fn effect_parameter(effect: u16) -> Parameter {
+    Parameter {
+        code: 64,
+        value: ParameterValue::Effect(effect),
+    }
+}
+
+fn read_inlined_value(r: &mut ByteReader<'_>, flags: u8) -> Result<ScalarValue> {
+    if (flags & INLINED_DOUBLE) != 0 {
+        r.read_f64().map(ScalarValue::Double)
+    } else {
+        r.read_i32().map(ScalarValue::Int)
+    }
+}
+
+/// Comparison implied by the numbered Global Value conditions: `-28..=-33` test integers and
+/// `-34..=-39` test doubles, each in the order equal, different, `<=`, `<`, `>=`, `>`.
+#[must_use]
+pub const fn global_comparison(num: i16) -> i16 {
+    (-28 - num) % 6
+}
+
+fn literal_parameter(code: i16, comparison: i16, value: ScalarValue) -> Parameter {
+    let (num, data) = match value {
+        ScalarValue::Int(v) => (0, ExpressionData::Int(v)),
+        ScalarValue::Double(v) => (23, ExpressionData::Double(v)),
+    };
+    Parameter {
+        code,
+        value: ParameterValue::Expressions {
+            comparison,
+            tokens: vec![ExpressionToken {
+                object_type: -1,
+                num,
+                object_info: 0,
+                object_info_list: 0,
+                data,
+            }],
+        },
+    }
+}
+
+fn raw_operands(payload: &[u8]) -> Vec<Parameter> {
+    vec![Parameter {
+        code: 0,
+        value: raw_value(payload),
+    }]
+}
+
+fn raw_value(payload: &[u8]) -> ParameterValue {
+    ParameterValue::Raw {
+        len: payload.len(),
+        hex_preview: hex_preview(payload, 24),
+    }
+}
+
+/// Reads the 22-byte placement record that starts position, create, and shoot parameters.
+fn read_placement(r: &mut ByteReader<'_>) -> Result<Placement> {
+    let parent = r.read_u16()?;
+    let flags = r.read_u16()?;
+    let x = r.read_i16()?;
+    let y = r.read_i16()?;
+    let slope = r.read_i16()?;
+    let angle = r.read_i16()?;
+    let direction = r.read_i32()?;
+    let _parent_type = r.read_i16()?;
+    let _object_info_list = r.read_i16()?;
+    let layer = r.read_i16()?;
+    Ok(Placement {
+        relative_to: (parent != 0xFFFF).then_some(parent),
+        flags,
+        x,
+        y,
+        slope,
+        angle,
+        direction,
+        layer,
     })
 }
 
@@ -291,31 +468,22 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
                 };
             }
         }
-        // Zone (x1, y1, x2, y2)
-        4 => {
+        // Zone (x1, y1, x2, y2); 72 is the same rectangle followed by expression parameters.
+        19 | 72 => {
             if let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) =
                 (r.read_i16(), r.read_i16(), r.read_i16(), r.read_i16())
             {
                 return ParameterValue::Zone { x1, y1, x2, y2 };
             }
         }
-        // Create object (object + position)
+        // Create object: placement, instance number, object
         9 => {
-            if payload.len() >= 18 {
-                let _pos_parent = r.read_u16().unwrap_or(0);
-                let _pos_flags = r.read_u16().unwrap_or(0);
-                let x = r.read_i16().unwrap_or(0);
-                let y = r.read_i16().unwrap_or(0);
-                let _ = r.skip(8);
-                let layer = r.read_i16().unwrap_or(0);
-                let object_info = r.read_u16().unwrap_or(0);
-                let object_info_list = r.read_i16().unwrap_or(0);
+            if let (Ok(placement), Ok(_instance), Ok(object_info)) =
+                (read_placement(&mut r), r.read_u16(), r.read_u16())
+            {
                 return ParameterValue::Create {
                     object_info,
-                    object_info_list,
-                    x,
-                    y,
-                    layer,
+                    placement,
                 };
             }
         }
@@ -327,55 +495,23 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
         }
         // Position
         16 => {
-            if payload.len() >= 18 {
-                let object_info_parent = r.read_u16().unwrap_or(0);
-                let flags = r.read_u16().unwrap_or(0);
-                let x = r.read_i16().unwrap_or(0);
-                let y = r.read_i16().unwrap_or(0);
-                let slope = r.read_i16().unwrap_or(0);
-                let angle = r.read_i16().unwrap_or(0);
-                let direction = r.read_i32().unwrap_or(0);
-                let type_parent = r.read_i16().unwrap_or(0);
-                let object_info_list = r.read_i16().unwrap_or(0);
-                let layer = r.read_i16().unwrap_or(0);
-                return ParameterValue::Position {
-                    object_info_parent,
-                    flags,
-                    x,
-                    y,
-                    slope,
-                    angle,
-                    direction,
-                    type_parent,
-                    object_info_list,
-                    layer,
-                };
+            if let Ok(placement) = read_placement(&mut r) {
+                return ParameterValue::Position(placement);
             }
         }
-        // Shoot
+        // Shoot: placement, instance number, object, 4 reserved bytes, speed
         18 => {
-            if payload.len() >= 24 {
-                let _ = r.skip(18);
-                let object_info = r.read_u16().unwrap_or(0);
-                let object_info_list = r.read_i16().unwrap_or(0);
-                let _ = r.skip(4);
-                let speed = r.read_i16().unwrap_or(0);
+            if let (Ok(placement), Ok(_instance), Ok(object_info), Ok(_reserved), Ok(speed)) = (
+                read_placement(&mut r),
+                r.read_u16(),
+                r.read_u16(),
+                r.read_u32(),
+                r.read_i16(),
+            ) {
                 return ParameterValue::Shoot {
                     object_info,
-                    object_info_list,
                     speed,
-                };
-            }
-        }
-        // Create (alternate layout)
-        21 => {
-            if let (Ok(oi), Ok(oi_list)) = (r.read_u16(), r.read_i16()) {
-                return ParameterValue::Create {
-                    object_info: oi,
-                    object_info_list: oi_list,
-                    x: 0,
-                    y: 0,
-                    layer: 0,
+                    placement,
                 };
             }
         }
@@ -400,9 +536,15 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
                 };
             }
         }
+        // Comment line: a 92-byte `LOGFONTW`, then the number of the text
+        37 => {
+            if let (Ok(()), Ok(id)) = (r.skip(92), r.read_u16()) {
+                return ParameterValue::Comment { id };
+            }
+        }
         // Event Group header
         38 => {
-            if let (Ok(id), Ok(flags)) = (r.read_u16(), r.read_u16()) {
+            if let (Ok(flags), Ok(id)) = (r.read_u16(), r.read_u16()) {
                 let name = if r.remaining() >= 4 {
                     r.read_cstr(ctx.unicode).unwrap_or_default()
                 } else {
@@ -418,14 +560,14 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
             }
         }
         // Strings (filenames, comments, etc.)
-        40 | 41 | 42 | 63 | 64 => {
+        40 | 41 | 63 | 64 => {
             if let Ok(s) = r.read_cstr(ctx.unicode) {
                 return ParameterValue::String(s);
             }
         }
         // Mouse click
-        44 => {
-            if let (Ok(button), Ok(dbl)) = (r.read_i8(), r.read_u8()) {
+        32 => {
+            if let (Ok(button), Ok(dbl)) = (r.read_u8(), r.read_u8()) {
                 return ParameterValue::Click {
                     button,
                     double_click: dbl != 0,
@@ -451,38 +593,50 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
                 };
             }
         }
-        // Packed variable comparisons (Fusion 2.5+)
+        // Merged flag and Alterable Value tests (Fusion 2.5+)
         68 => {
-            if let Ok(entries) = parse_packed_variables(payload) {
-                return ParameterValue::Variables { entries };
+            if let Ok(value) = parse_packed_tests(payload) {
+                return value;
             }
         }
-        // Child event object scope list
-        70 => {
+        // Object selection handed to child events: count, handles, 0xFFFFFFFF
+        69 => {
             if let Ok(count) = r.read_u32() {
-                let mut ois = Vec::with_capacity((count as usize).min(1024));
-                for _ in 0..count {
-                    if let Ok(oi) = r.read_u16() {
-                        ois.push(oi);
-                    }
-                }
-                return ParameterValue::ChildEvent { object_infos: ois };
+                let object_infos = (0..count.min(0xFFFF))
+                    .map_while(|_| r.read_u32().ok())
+                    .map(|oi| oi as u16)
+                    .collect();
+                return ParameterValue::ObjectScope { object_infos };
             }
         }
-        // Common 32-bit int parameters (global/alterable value index, flags, border, etc.)
-        5 | 25 | 29 | 34 | 48 | 49 | 56 | 67 => {
+        29 => {
+            if let Ok(mask) = r.read_u32() {
+                return ParameterValue::Directions(mask);
+            }
+        }
+        10 | 11 | 14 | 17 | 26 | 44 | 49 | 50 | 58 | 61 => {
+            if let Ok(v) = r.read_u16() {
+                return match code {
+                    10 => ParameterValue::Animation(v),
+                    11 => ParameterValue::Loop(v),
+                    14 | 44 => ParameterValue::Key(v),
+                    17 => ParameterValue::Joystick(v),
+                    26 => ParameterValue::Frame(v),
+                    49 => ParameterValue::GlobalValue(v),
+                    50 => ParameterValue::AlterableValue(v),
+                    58 => ParameterValue::GlobalString(v),
+                    _ => ParameterValue::AlterableString(v),
+                };
+            }
+        }
+        // 32-bit integers (effect mask, menu item, runtime, indexed-assignment kind, ...)
+        5 | 25 | 34 | 48 | 56 | 67 | 70 => {
             if let Ok(v) = r.read_i32() {
                 return ParameterValue::Int(v);
             }
         }
-        // Common 16-bit short parameters (direction, key, layer, animation, frame, alterable idx)
-        3 | 10 | 11 | 12 | 14 | 17 | 19 | 20 | 26 | 31 | 32 | 33 | 37 | 43 | 47 | 50 | 51 | 57
-        | 58 | 60 | 61 => {
-            if payload.len() == 4
-                && let (Ok(a), Ok(b)) = (r.read_i16(), r.read_i16())
-            {
-                return ParameterValue::DoubleShort(a, b);
-            }
+        // 16-bit integers (play-area side, movement, paragraph, paste mode, ink effect, ...)
+        3 | 4 | 12 | 20 | 31 | 43 | 47 | 51 | 57 | 60 => {
             if let Ok(v) = r.read_i16() {
                 return ParameterValue::Short(v);
             }
@@ -490,37 +644,40 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
         _ => {}
     }
 
-    ParameterValue::Raw {
-        len: payload.len(),
-        hex_preview: hex_preview(payload, 24),
-    }
+    raw_value(payload)
 }
 
-fn parse_packed_variables(payload: &[u8]) -> Result<Vec<PackedVariableEntry>> {
+/// Parses a merged test: one nibble per entry (bit 0 = present, bit 2 = `f64`), the tested-flag
+/// mask, the required flag states, then up to four 16-byte `index, comparison, value` entries.
+fn parse_packed_tests(payload: &[u8]) -> Result<ParameterValue> {
     let mut r = ByteReader::new(payload);
-    let _flags = r.read_u32()?;
+    let layout = r.read_u32()?;
+    let flag_mask = r.read_u32()?;
+    let flag_states = r.read_u32()?;
     let mut entries = Vec::new();
-    while r.remaining() >= 8 {
-        let index = r.read_i32()?;
-        let op = r.read_u8()?;
-        let is_global = (op & 0x80) != 0;
-        let is_double = (op & 0x40) != 0;
-        let comparison = op & 0x3F;
-        let value = if is_double && r.remaining() >= 8 {
-            ScalarValue::Double(r.read_f64()?)
-        } else if r.remaining() >= 4 {
-            ScalarValue::Int(r.read_i32()?)
-        } else {
+    for kind in (0..8).map(|slot| (layout >> (slot * 4)) & 0xF) {
+        if (kind & 1) == 0 {
             break;
+        }
+        let index = r.read_u32()?;
+        let comparison = r.read_u32()? as i16;
+        let raw = r.read_array::<8>()?;
+        let value = if (kind & 4) == 0 {
+            ScalarValue::Int(i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+        } else {
+            ScalarValue::Double(f64::from_le_bytes(raw))
         };
         entries.push(PackedVariableEntry {
             index,
             comparison,
-            is_global,
             value,
         });
     }
-    Ok(entries)
+    Ok(ParameterValue::PackedTests {
+        flag_mask,
+        flag_states,
+        entries,
+    })
 }
 
 fn parse_expression_list(
@@ -586,7 +743,7 @@ fn parse_expression_list(
                     object_info_list = r.read_i16().unwrap_or(0);
                 }
                 if r.position() + 2 <= next {
-                    if object_type >= 32 {
+                    if object_type >= 32 && num >= 80 {
                         ExpressionData::ExtensionShort(r.read_i16().unwrap_or(0))
                     } else {
                         ExpressionData::VariableIndex(r.read_u16().unwrap_or(0))

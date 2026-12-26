@@ -1,0 +1,23 @@
+# Used for builds that carry no titles. The numbering matches builds of the same extension that do.
+extension = "INI++15.mfx"
+
+[conditions]
+4 = "Group %0 has item %1"
+
+[actions]
+0 = "Set current group to %0"
+1 = "Set item %0 to value %2 (type %1)"
+2 = "Set item %0 to string %1"
+14 = "Set group %0, item %1 to value %3 (type %2)"
+15 = "Set group %0, item %1 to string %2"
+32 = "Clear all"
+43 = "Load INI %0 (read only: %1)"
+44 = "Save INI"
+47 = "Close INI"
+
+[expressions]
+0 = "ItemValue("
+1 = "ItemString$("
+8 = "GroupItemValue("
+9 = "GroupItemString$("
+40 = "FileName$"

@@ -6,8 +6,8 @@ use rayon::prelude::*;
 
 use crate::ace::AceDatabase;
 use crate::assets::{
-    DecodedImage, DecodedSound, ImageEntry, SoundEntry, decode_image, decode_sound,
-    index_image_bank, index_sound_bank,
+    DecodedImage, DecodedSound, FontEntry, ImageEntry, SoundEntry, decode_image, decode_sound,
+    index_image_bank, index_sound_bank, parse_font_bank,
 };
 use crate::ast::{
     AppHeader, BinaryFileEntry, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
@@ -15,9 +15,12 @@ use crate::ast::{
 };
 use crate::chunks::{ChunkEncoding, chunk_id};
 use crate::error::{FissionError, Result};
-use crate::parse::{app, frames, objects};
+use crate::parse::{app, frames, objects, shaders};
 use crate::xref::XrefIndex;
 use crate::{Package, ProjectSummary};
+
+/// Option in the first field of `ExtendedHeader` that premultiplies images with inline alpha.
+const PREMULTIPLIED_ALPHA: u32 = 0x4000_0000;
 
 /// Fully parsed Clickteam Fusion project (structure, objects, frames, events, ACE DB, xref index)
 /// with lazy memory-mapped access to raw chunks and asset banks.
@@ -35,6 +38,8 @@ pub struct Project {
     frames: Vec<Frame>,
     image_bank_range: Option<Range<usize>>,
     image_entries: Vec<ImageEntry>,
+    image_by_handle: HashMap<u32, usize>,
+    fonts: Vec<FontEntry>,
     sound_bank_range: Option<Range<usize>>,
     sound_entries: Vec<SoundEntry>,
     ace_db: AceDatabase,
@@ -80,11 +85,13 @@ impl Project {
             .and_then(|b| app::parse_binary_files(&b, ctx).ok())
             .unwrap_or_default();
 
-        let shaders = package
-            .read_chunk_by_id(chunk_id::SHADER_BANK)?
-            .or(package.read_chunk_by_id(chunk_id::DX9_SHADER_BANK)?)
-            .and_then(|b| app::parse_shader_bank(&b).ok())
-            .unwrap_or_default();
+        let shaders = shaders::parse_shader_banks(
+            package.read_chunk_by_id(chunk_id::SHADER_BANK)?.as_deref(),
+            package
+                .read_chunk_by_id(chunk_id::DX9_SHADER_BANK)?
+                .as_deref(),
+        )
+        .unwrap_or_default();
 
         let frame_items = package
             .read_chunk_by_id(chunk_id::FRAME_ITEMS)?
@@ -139,12 +146,27 @@ impl Project {
             .find(|c| c.id == chunk_id::IMAGE_BANK && c.encoding == ChunkEncoding::Raw);
         let (image_bank_range, image_entries) = if let Some(ch) = image_bank_chunk {
             let range = ch.data_range();
-            let entries = index_image_bank(&package.container().bytes()[range.clone()], ctx)
+            let options = package
+                .read_chunk_by_id(chunk_id::EXTENDED_HEADER)?
+                .and_then(|b| Some(u32::from_le_bytes(*b.first_chunk()?)))
                 .unwrap_or_default();
+            let entries = index_image_bank(
+                &package.container().bytes()[range.clone()],
+                ctx,
+                options & PREMULTIPLIED_ALPHA != 0,
+            )
+            .unwrap_or_default();
             (Some(range), entries)
         } else {
             (None, Vec::new())
         };
+
+        let image_by_handle = image_entries.iter().map(|e| (e.handle, e.index)).collect();
+
+        let fonts = package
+            .read_chunk_by_id(chunk_id::FONT_BANK)?
+            .and_then(|b| parse_font_bank(&b, ctx).ok())
+            .unwrap_or_default();
 
         let sound_bank_chunk = package
             .chunks()
@@ -152,8 +174,8 @@ impl Project {
             .find(|c| c.id == chunk_id::SOUND_BANK && c.encoding == ChunkEncoding::Raw);
         let (sound_bank_range, sound_entries) = if let Some(ch) = sound_bank_chunk {
             let range = ch.data_range();
-            let entries =
-                index_sound_bank(&package.container().bytes()[range.clone()]).unwrap_or_default();
+            let entries = index_sound_bank(&package.container().bytes()[range.clone()], ctx)
+                .unwrap_or_default();
             (Some(range), entries)
         } else {
             (None, Vec::new())
@@ -172,6 +194,8 @@ impl Project {
             frames,
             image_bank_range,
             image_entries,
+            image_by_handle,
+            fonts,
             sound_bank_range,
             sound_entries,
             ace_db,
@@ -268,14 +292,34 @@ impl Project {
         decode_image(&self.package.container().bytes()[range.clone()], entry)
     }
 
+    /// Position in [`image_entries`](Self::image_entries) of the image that objects refer to by
+    /// `handle`.
+    #[must_use]
+    pub fn image_index(&self, handle: u32) -> Option<usize> {
+        self.image_by_handle.get(&handle).copied()
+    }
+
+    #[must_use]
+    pub fn fonts(&self) -> &[FontEntry] {
+        &self.fonts
+    }
+
+    #[must_use]
+    pub fn font_by_handle(&self, handle: u16) -> Option<&FontEntry> {
+        self.fonts.iter().find(|f| f.handle == u32::from(handle))
+    }
+
     /// Decodes a single image entry by Clickteam handle on demand.
     pub fn decode_image_by_handle(&self, handle: u32) -> Result<DecodedImage> {
         let idx = self
-            .image_entries
-            .iter()
-            .position(|e| e.handle == handle)
+            .image_index(handle)
             .ok_or_else(|| FissionError::NotFound(format!("image handle {handle} not found")))?;
         self.decode_image_by_index(idx)
+    }
+
+    #[must_use]
+    pub fn sound_by_handle(&self, handle: u32) -> Option<&SoundEntry> {
+        self.sound_entries.iter().find(|e| e.handle == handle)
     }
 
     /// Decodes a single sound entry by index on demand from the memory-mapped `SoundBank`.
@@ -293,25 +337,5 @@ impl Project {
             entry,
             self.package.context(),
         )
-    }
-
-    #[must_use]
-    pub fn global_value_label(&self, index: usize) -> String {
-        if let Some(gv) = self.global_values.get(index)
-            && let Some(ref name) = gv.name
-        {
-            return format!("GlobalValue({name:?} #{index})");
-        }
-        format!("GlobalValue#{index}")
-    }
-
-    #[must_use]
-    pub fn global_string_label(&self, index: usize) -> String {
-        if let Some(gs) = self.global_strings.get(index)
-            && let Some(ref name) = gs.name
-        {
-            return format!("GlobalString({name:?} #{index})");
-        }
-        format!("GlobalString#{index}")
     }
 }
