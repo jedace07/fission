@@ -114,6 +114,10 @@ pub fn event_rows(sheet: &FrameEvents) -> Vec<EventRow> {
     let mut rows = Vec::with_capacity(sheet.events.len());
     let mut blocks: Vec<Block> = Vec::new();
     for ev in &sheet.events {
+        // Projects have no action that runs child events, but tell how deep events are.
+        if ev.is_child() && !ev.ends_children() && ev.restrict_cpt as usize == blocks.len() + 1 {
+            blocks.push(Block::Children);
+        }
         let first = ev.conditions.first();
         let row = |depth, kind| EventRow {
             event_index: ev.index,

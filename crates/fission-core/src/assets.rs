@@ -14,7 +14,8 @@ use crate::reader::ByteReader;
 /// Converts a handle stored in a bank to the one objects and events refer to it by.
 ///
 /// From build 284 on, bank handles count from one while references count from zero.
-fn reference_handle(bank_handle: u32, ctx: &ParseContext) -> u32 {
+#[must_use]
+pub fn reference_handle(bank_handle: u32, ctx: &ParseContext) -> u32 {
     if ctx.product_build >= 284 {
         bank_handle.wrapping_sub(1)
     } else {
@@ -95,6 +96,10 @@ pub struct SoundEntry {
     /// Handle that events refer to this sample by.
     pub handle: u32,
     pub name: String,
+    #[serde(skip)]
+    pub checksum: u32,
+    #[serde(skip)]
+    pub references: u32,
     pub flags: u32,
     pub name_len: u32,
     pub decompressed_size: usize,
@@ -213,19 +218,19 @@ pub fn index_image_bank(
     Ok(entries)
 }
 
-/// Decodes a single indexed image entry from `ImageBank` into RGBA8 pixels.
-pub fn decode_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<DecodedImage> {
+/// Reads an indexed image entry from `ImageBank` and decompresses its pixels.
+pub fn read_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<StoredImage> {
     let slice = bank_bytes
         .get(entry.range())
         .ok_or_else(|| FissionError::NotFound(format!("image #{} out of bounds", entry.handle)))?;
 
-    match entry.storage {
+    let (header, pixels) = match entry.storage {
         ImageStorageKind::Fusion25Plus => {
             let mut r = ByteReader::new(slice);
             r.skip(8)?; // handle, unknown
             let (header, payload) = ImageHeader::read(&mut r)?;
-            let pixels = header.layout()?.unpack(payload)?;
-            header.decode(entry.handle, entry.premultiplied, &pixels)
+            let pixels = header.layout()?.unpack(payload)?.into_owned();
+            (header, pixels)
         }
         ImageStorageKind::Fusion25Classic => {
             let mut r = ByteReader::new(slice);
@@ -234,8 +239,71 @@ pub fn decode_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<DecodedImag
             let stored_size = r.read_u32()? as usize;
             let data = zlib_decompress(r.read_bytes(stored_size)?, Some(size))?;
             let (header, pixels) = ImageHeader::read(&mut ByteReader::new(&data))?;
-            header.decode(entry.handle, entry.premultiplied, pixels)
+            (header, pixels.to_vec())
         }
+    };
+    Ok(StoredImage {
+        handle: entry.handle,
+        premultiplied: entry.premultiplied,
+        header,
+        pixels,
+    })
+}
+
+/// Decodes a single indexed image entry from `ImageBank` into RGBA8 pixels.
+pub fn decode_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<DecodedImage> {
+    read_image(bank_bytes, entry)?.decode()
+}
+
+/// An image of a compiled game with its pixels as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredImage {
+    /// Handle that objects refer to this image by.
+    pub handle: u32,
+    pub header: ImageHeader,
+    /// Whether colors were multiplied by an inline alpha channel.
+    pub premultiplied: bool,
+    pub pixels: Vec<u8>,
+}
+
+impl StoredImage {
+    pub fn decode(&self) -> Result<DecodedImage> {
+        self.header
+            .decode(self.handle, self.premultiplied, &self.pixels)
+    }
+
+    /// Converts the pixels to 24-bit colors with a separate alpha plane, or with the transparent
+    /// color if the image has no alpha. The colors stay as they are, except that premultiplied ones
+    /// are restored.
+    pub fn into_24_bit(self) -> Result<Self> {
+        const BGR24: u8 = 4;
+        let from = self.header.layout()?;
+        if self.header.graphic_mode == BGR24 {
+            return Ok(self);
+        }
+        let mut header = self.header;
+        header.graphic_mode = BGR24;
+        header.flags &= !(PixelLayout::HAS_ALPHA | PixelLayout::INLINE_ALPHA);
+        if from.alpha != AlphaSource::ColorKey {
+            header.flags |= PixelLayout::HAS_ALPHA;
+        }
+        let to = header.layout()?;
+        let mut pixels = vec![0; to.size()];
+        let (colors, plane) = pixels.split_at_mut(to.color_stride() * to.height);
+        let rgba = self.decode()?.rgba;
+        for (i, &[r, g, b, alpha]) in rgba.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % to.width, i / to.width);
+            colors[y * to.color_stride() + x * 3..][..3].copy_from_slice(&[b, g, r]);
+            if !plane.is_empty() {
+                plane[y * to.alpha_stride() + x] = alpha;
+            }
+        }
+        Ok(Self {
+            header,
+            premultiplied: false,
+            pixels,
+            ..self
+        })
     }
 }
 
@@ -276,24 +344,30 @@ fn expand_runs(data: &[u8], pixel_size: usize, size: usize) -> Result<Vec<u8>> {
     }
 }
 
-/// The 32 bytes in front of every image's pixels.
-struct ImageHeader {
-    width: u16,
-    height: u16,
-    graphic_mode: u8,
-    flags: u8,
-    hotspot: [i16; 2],
-    action_point: [i16; 2],
+/// What comes in front of every image's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageHeader {
+    pub checksum: u32,
+    pub references: u32,
+    pub width: u16,
+    pub height: u16,
+    pub graphic_mode: u8,
+    pub flags: u8,
+    pub hotspot: [i16; 2],
+    pub action_point: [i16; 2],
     /// `0x00BBGGRR`
-    transparent_color: u32,
+    pub transparent_color: u32,
 }
 
 impl ImageHeader {
     /// Returns the header and the stored pixels behind it.
     fn read<'a>(r: &mut ByteReader<'a>) -> Result<(Self, &'a [u8])> {
-        r.skip(8)?; // checksum, reference count
+        let checksum = r.read_u32()?;
+        let references = r.read_u32()?;
         let data_size = r.read_u32()? as usize;
         let header = Self {
+            checksum,
+            references,
             width: r.read_u16()?,
             height: r.read_u16()?,
             graphic_mode: r.read_u8()?,
@@ -523,8 +597,8 @@ pub fn index_sound_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Sou
             break;
         }
         let handle = reference_handle(r.read_u32()?, ctx);
-        let _checksum = r.read_u32()?;
-        let _refs = r.read_u32()?;
+        let checksum = r.read_u32()?;
+        let references = r.read_u32()?;
         let decompressed_size = r.read_u32()? as usize;
         let flags = r.read_u32()?;
         let _reserved = r.read_u32()?;
@@ -542,6 +616,8 @@ pub fn index_sound_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<Sou
             index,
             handle,
             name,
+            checksum,
+            references,
             flags,
             name_len,
             decompressed_size,
@@ -681,7 +757,7 @@ pub fn detect_audio_extension(data: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{PixelLayout, detect_audio_extension, expand_runs};
+    use super::{ImageHeader, PixelLayout, StoredImage, detect_audio_extension, expand_runs};
 
     #[test]
     fn padded_mpeg_frames_are_mp3() {
@@ -734,6 +810,39 @@ mod tests {
         let restored = [1, 2, 3, 255, 255, 128, 0, 128, 0, 0, 0, 0].repeat(2);
         assert_eq!(decode(8, 0x98, &pixels, false), straight);
         assert_eq!(decode(8, 0x98, &pixels, true), restored);
+    }
+
+    #[test]
+    fn converts_to_24_bit() {
+        let convert = |flags, premultiplied, row: [u8; 12]| {
+            let image = StoredImage {
+                handle: 5,
+                header: ImageHeader {
+                    checksum: 1,
+                    references: 2,
+                    width: 3,
+                    height: 2,
+                    graphic_mode: 8,
+                    flags,
+                    hotspot: [1, 2],
+                    action_point: [3, 4],
+                    transparent_color: 0x0007_0809,
+                },
+                premultiplied,
+                pixels: row.repeat(2),
+            };
+            let before = image.decode().unwrap().rgba;
+            let converted = image.into_24_bit().unwrap();
+            assert_eq!(converted.header.graphic_mode, 4);
+            assert_eq!(converted.decode().unwrap().rgba, before);
+            converted
+        };
+        let keyed = convert(0x08, true, [3, 2, 1, 0, 6, 5, 4, 0, 7, 8, 9, 0]);
+        assert_eq!(keyed.header.flags, 0x08);
+        assert_eq!(keyed.pixels.len(), 24);
+        let inline = convert(0x98, true, [3, 2, 1, 255, 0, 64, 128, 128, 0, 0, 0, 0]);
+        assert_eq!(inline.header.flags, 0x18);
+        assert_eq!(inline.pixels.len(), 32);
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub enum FissionError {
     #[error("decryption failed: {0}")]
     Decryption(String),
 
+    #[error("not supported: {0}")]
+    Unsupported(String),
+
     #[error("not found: {0}")]
     NotFound(String),
 }

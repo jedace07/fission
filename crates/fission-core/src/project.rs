@@ -6,8 +6,8 @@ use rayon::prelude::*;
 
 use crate::ace::AceDatabase;
 use crate::assets::{
-    DecodedImage, DecodedSound, FontEntry, ImageEntry, SoundEntry, decode_image, decode_sound,
-    index_image_bank, index_sound_bank, parse_font_bank,
+    DecodedImage, DecodedSound, FontEntry, ImageEntry, SoundEntry, StoredImage, decode_sound,
+    index_image_bank, index_sound_bank, parse_font_bank, read_image,
 };
 use crate::ast::{
     AppHeader, BinaryFileEntry, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
@@ -93,25 +93,7 @@ impl Project {
         )
         .unwrap_or_default();
 
-        let frame_items = package
-            .read_chunk_by_id(chunk_id::FRAME_ITEMS)?
-            .or(package.read_chunk_by_id(chunk_id::FRAME_ITEMS_2)?);
-        let obj_headers = package.read_chunk_by_id(chunk_id::OBJECT_HEADERS)?;
-        let obj_names = package.read_chunk_by_id(chunk_id::OBJECT_NAMES)?;
-        let obj_shaders = package.read_chunk_by_id(chunk_id::OBJECT_SHADERS)?;
-        let obj_props = package.read_chunk_by_id(chunk_id::OBJECT_PROPERTIES)?;
-        let obj_prop_offsets = package.read_chunk_by_id(chunk_id::OBJECT_PROP_OFFSETS)?;
-
-        let objects = objects::parse_objects(
-            ctx,
-            &extensions,
-            frame_items.as_deref(),
-            obj_headers.as_deref(),
-            obj_names.as_deref(),
-            obj_shaders.as_deref(),
-            obj_props.as_deref(),
-            obj_prop_offsets.as_deref(),
-        )?;
+        let objects = objects::parse_objects(&objects::read_objects(&package)?, &extensions, ctx);
 
         let object_by_handle: HashMap<u16, usize> = objects
             .iter()
@@ -281,6 +263,11 @@ impl Project {
 
     /// Decodes a single image entry by index on demand from the memory-mapped `ImageBank`.
     pub fn decode_image_by_index(&self, index: usize) -> Result<DecodedImage> {
+        self.read_image(index)?.decode()
+    }
+
+    /// Reads an image entry by index without changing its pixel format.
+    pub fn read_image(&self, index: usize) -> Result<StoredImage> {
         let range = self
             .image_bank_range
             .as_ref()
@@ -289,7 +276,7 @@ impl Project {
             .image_entries
             .get(index)
             .ok_or_else(|| FissionError::NotFound(format!("image index {index} out of range")))?;
-        decode_image(&self.package.container().bytes()[range.clone()], entry)
+        read_image(&self.package.container().bytes()[range.clone()], entry)
     }
 
     /// Position in [`image_entries`](Self::image_entries) of the image that objects refer to by
