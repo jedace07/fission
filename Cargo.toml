@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/fission-core",
+    "crates/fission-mfa",
     "crates/fission-cli",
     "crates/fission-mcp",
     "crates/fission-gui",
@@ -17,6 +18,7 @@ authors = ["Jed Ace"]
 
 [workspace.dependencies]
 fission-core = { path = "crates/fission-core", version = "0.1.0" }
+fission-mfa = { path = "crates/fission-mfa", version = "0.1.0" }
 clap = { version = "4.6", features = ["derive"] }
 eframe = { version = "0.38", features = ["persistence"] }
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }

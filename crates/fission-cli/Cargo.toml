@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 fission-core.workspace = true
+fission-mfa.workspace = true
 serde_json.workspace = true
 
 [lints]

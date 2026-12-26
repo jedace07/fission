@@ -140,6 +140,11 @@ impl Container {
                 BackingStore::Mmap(mmap),
                 0,
             )
+        } else if bytes.starts_with(b"MFU2") {
+            Err(FissionError::InvalidContainer(format!(
+                "'{}' is an editor project (.mfa), not a compiled game; `fission mfa` reads those",
+                source_path.display()
+            )))
         } else {
             Err(FissionError::InvalidContainer(format!(
                 "unrecognized file signature in '{}'",

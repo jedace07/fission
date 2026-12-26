@@ -15,6 +15,8 @@ macro_rules! println {
     };
 }
 
+mod mfa;
+
 fn print_line(line: std::fmt::Arguments<'_>) {
     match writeln!(std::io::stdout(), "{line}") {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
@@ -128,6 +130,9 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Inspect a `.mfa` project file, the source that the editor saves
+    #[command(subcommand)]
+    Mfa(mfa::Command),
 }
 
 fn main() -> ExitCode {
@@ -143,6 +148,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
+        Command::Mfa(command) => mfa::run(command)?,
         Command::Info { path, json } => {
             let pkg = Package::open(&path)?;
             let summary = pkg.summary();

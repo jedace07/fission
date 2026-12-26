@@ -1,0 +1,15 @@
+[package]
+name = "fission-mfa"
+description = "Clean-room reader and lossless writer for Clickteam Fusion .mfa project files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+fission-core.workspace = true
+
+[lints]
+workspace = true
