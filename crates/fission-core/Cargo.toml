@@ -1,6 +1,6 @@
 [package]
 name = "fission-core"
-description = "Clean-room Clickteam Fusion 2.5 / 2.5+ container, chunk, event, xref, and asset library"
+description = "Clickteam Fusion 2.5 / 2.5+ container, chunk, event, xref, and asset library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

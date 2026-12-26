@@ -1,6 +1,6 @@
 [package]
 name = "fission-mfa"
-description = "Clean-room reader, writer, and reconstructor for Clickteam Fusion .mfa project files"
+description = "Reader, writer, and reconstructor for Clickteam Fusion .mfa project files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,39 +1,44 @@
 # Fission
 
-A clean-room, cross-platform Clickteam Fusion 2.5 / 2.5+ inspector, event sheet decompiler, asset extractor, MCP server, and native desktop GUI written in Rust.
+Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. It has a desktop app, a command line, and an MCP server, all written in Rust.
 
-## Highlights
+## What it does
 
-- **Memory-mapped & lazy (`memmap2`):** Opens multi-gigabyte Clickteam executables (e.g., 2.3 GB Fangames) in milliseconds without decoding image or audio banks upfront.
-- **Zero-global pure Rust core (`fission-core`):** Explicit `ParseContext`, faithful immutable AST, cross-reference index (`XrefIndex`), pure-Rust `.mfx` PE resource ACE extractor (`pelite`), and on-demand RGBA8/PNG + WAV/OGG/MP3 decoders.
-- **Readable event sheets:** Nested groups and child events, natural notation (`"Door".AltVal[2] += 5`), and operands restored for build 296+ sheets that store them inline. Names cover the built-in objects, titles recovered from `.mfx` files, and [TOML schemas](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
-- **Scriptable CLI (`fission`):** Non-interactive inspection, chunk listing/dumping, `PackData` unpacking, event sheet decompilation (text/JSON), cross-reference queries, and asset extraction.
-- **Project files (`fission-mfa`):** Reads the editor's `.mfa` files, including global events, behaviors, comments, and value names, and writes them back byte for byte. Experimental: rebuilds an `.mfa` from a compiled game and lists what was lost.
-- **MCP Server (`fission-mcp`):** 20 progressive-disclosure reverse-engineering tools over stdio (`rmcp`), including `extract_packed_binary` to hand off `mmfs2.dll` and `.mfx` DLLs directly to Ghidra MCP.
-- **Native Desktop Inspector (`fission-gui`):** An `eframe`/`egui` app built around the same core:
-  - An interactive layout of every frame, with layers, hidden objects, and click-to-inspect.
-  - A sprite viewer that plays animations in all 32 directions.
-  - Sound playback with a waveform and seeking, including ADPCM.
-  - Searchable event sheets and references that link to each other, with back and forward history.
-  - Keyboard shortcuts for everything (press F1), plus dark, light, and KDE system themes.
+- **Opens large games quickly.** Files are memory-mapped, and images and sounds are decoded only when you ask for them. A 2.3 GB game opens in milliseconds.
+- **Decompiles event sheets.** Groups and child events are nested, and values read like `"Door".AltVal[2] += 5`. Action names come from the built-in objects, from the game's `.mfx` extension files, and from [TOML files](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
+- **Extracts assets.** Images are saved as PNG, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC.
+- **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
+- **Reads `.mfa` project files.** This covers global events, behaviors, comments, and value names. An unmodified project is written back byte for byte.
+- **Rebuilds projects from games (experimental).** `fission mfa build` writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
 
-## Workspace Crates
+The desktop app shows:
 
-| Crate | Binary / Library | Purpose |
+- the layout of every frame, with its layers and hidden objects
+- sprite animations in all 32 directions
+- sounds with a waveform and seeking
+- event sheets and references that link to each other
+
+It has dark and light themes and can follow the KDE color scheme. Press F1 for the keyboard shortcuts.
+
+The MCP server has 20 tools for the same data. One of them extracts `mmfs2.dll` and `.mfx` files, so you can open them in Ghidra.
+
+## Workspace crates
+
+| Crate | Binary or library | Purpose |
 | --- | --- | --- |
-| `crates/fission-core` | library | PE overlay / `.dat` / `PackData` / CCN container, RC4-family crypto, zlib/LZ4, AST, event formatter, `.mfx` ACE extractor, `XrefIndex`, lazy asset decoders |
-| `crates/fission-mfa` | library | Reader and lossless writer for `.mfa` project files, and reconstructor of projects from games |
-| `crates/fission-cli` | `fission` | Command-line inspector, decompiler, xref tool, and asset dumper |
-| `crates/fission-mcp` | `fission-mcp` | Model Context Protocol server over stdio |
-| `crates/fission-gui` | `fission-gui` | Native `eframe`/`egui` desktop inspector |
+| `crates/fission-core` | library | Reads the container, chunks, objects, events, and assets, and formats events as text |
+| `crates/fission-mfa` | library | Reads and writes `.mfa` project files, and rebuilds projects from games |
+| `crates/fission-cli` | `fission` | Command line |
+| `crates/fission-mcp` | `fission-mcp` | MCP server over stdio |
+| `crates/fission-gui` | `fission-gui` | Desktop app, made with `egui` |
 
-## Quick Start
+## Quick start
 
 ```bash
 # Build all binaries
 cargo build --release --workspace
 
-# Inspect package metadata (build, 2.5+, frames, packed binaries)
+# Show the build, edition, frames, and packed files
 ./target/release/fission info /path/to/game.exe
 
 # List frames, objects, globals, or extensions
@@ -42,18 +47,18 @@ cargo build --release --workspace
 ./target/release/fission globals /path/to/game.exe
 ./target/release/fission extensions /path/to/game.exe
 
-# Decompile a frame's Event Sheet to readable pseudocode or JSON
+# Decompile a frame's event sheet to text or JSON
 ./target/release/fission events /path/to/game.exe --frame 0
 ./target/release/fission events /path/to/game.exe --frame 0 --json
 
-# Query cross-references across all frames
+# Find references in all frames
 ./target/release/fission xrefs /path/to/game.exe --global-value 0 --show-events
 ./target/release/fission xrefs /path/to/game.exe --fastloop "ai" --show-events
 
-# Unpack PackData native binaries (mmfs2.dll, *.mfx) for Ghidra
+# Unpack the bundled mmfs2.dll and .mfx files
 ./target/release/fission unpack /path/to/game.exe -o ./unpacked
 
-# Extract assets (PNG images, WAV/OGG/MP3 sounds, HLSL and compiled DXBC shaders)
+# Extract images, sounds, and shaders
 ./target/release/fission dump /path/to/game.exe -o ./dumped
 
 # Inspect the .mfa project files that the editor saves
@@ -61,19 +66,19 @@ cargo build --release --workspace
 ./target/release/fission mfa events /path/to/project.mfa --frame 0
 ./target/release/fission mfa dump /path/to/project.mfa -o ./dumped
 
-# Reconstruct a project from a compiled game (experimental)
+# Rebuild a project from a compiled game (experimental)
 ./target/release/fission mfa build /path/to/game.exe -o ./game.mfa
 
 # Projects don't contain their extensions, so name their actions from .mfx files
 ./target/release/fission mfa events /path/to/project.mfa --extensions ./unpacked
 
-# Launch the native desktop GUI
+# Start the desktop app
 ./target/release/fission-gui /path/to/game.exe
 ```
 
-## MCP Server Configuration
+## MCP server configuration
 
-Run `fission-mcp` over stdio in any MCP-compatible client:
+Add `fission-mcp` to your MCP client:
 
 ```json
 {
@@ -87,10 +92,12 @@ Run `fission-mcp` over stdio in any MCP-compatible client:
 
 ## Documentation
 
-Clean-room binary format notes live in [`docs/format/`](docs/format/):
+The file formats are described in [`docs/format/`](docs/format/):
 - [`01-container-and-chunks.md`](docs/format/01-container-and-chunks.md)
 - [`02-events-and-assets.md`](docs/format/02-events-and-assets.md)
 - [`03-project-files.md`](docs/format/03-project-files.md)
+
+[`docs/roadmap.md`](docs/roadmap.md) lists what is left to do.
 
 ## License
 

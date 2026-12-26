@@ -1,6 +1,6 @@
 # Frames, Events, Objects, and Asset Banks
 
-Clean-room binary layout notes verified across Clickteam Fusion 2.5 and 2.5+ builds (`b283`–`b296`).
+Binary layouts found in games from Clickteam Fusion 2.5 and 2.5+, builds 283 to 296.
 
 ## 1. Object Definitions
 

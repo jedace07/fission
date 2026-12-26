@@ -1,6 +1,6 @@
 # Project Files (`.mfa`)
 
-Clean-room layout notes for the files that the Fusion 2.5 editor saves. They were checked against 209 openly licensed projects with 591 frames, from builds 281 to 296. `fission-mfa` reads all of them and writes each one back byte for byte.
+The layout of the files that the Fusion 2.5 editor saves. They were checked against 209 openly licensed projects with 591 frames, from builds 281 to 296. `fission-mfa` reads all of them and writes each one back byte for byte.
 
 ## 1. Conventions
 
@@ -137,7 +137,7 @@ Types 4 (Question) and 8 (Formatted Text) do not occur in the samples. `fission-
 The events are encoded like those of [games before build 284](02-events-and-assets.md#build-specific-event--conditionaction-framing), whatever the project's own build. Unlike games, they include:
 
 - comment lines, as condition `(-1, -9)`
-- action `(-1, 42)`, which prints its text to the debugger. The name is inferred: projects use it 442 times to print values, and it appears in none of 44 games.
+- action `(-1, 42)`, which prints its text to the debugger. The name is inferred: projects use it 442 times to print values, and it appears in none of 39 games.
 
 Conditions, actions, and expressions refer to objects by numbers that only have a meaning inside the sheet. An `event_object` explains one: `number: u32`, `kind: u16`, `type: u16`, `name: text`, `type_name: text`, `flags: u16`, and depending on the kind:
 
@@ -186,10 +186,10 @@ Projects refer to extensions but don't contain them, so `fission mfa events` tak
 
 `fission mfa build` goes the other way and turns a game into a project. It undoes everything that the compiler does to [events](02-events-and-assets.md#constant-operands-stored-inline-build--296), so that they only use the actions and conditions of the editor. What the game does not have is left empty or gets a default, and the command lists it.
 
-This was checked as follows, on ten pairs and on 44 games:
+This was checked as follows, on ten pairs and on 39 games:
 
 - The rebuilt projects were compared with the originals field by field. What differs is what the table above lists, edits between the versions, and settings that only matter to the editor.
-- The events of the 44 rebuilt projects decompile to the same text as those of their games. The exceptions are effects whose shader has no name in the game, and names that were lost.
+- The events of the 39 rebuilt projects decompile to the same text as those of their games. The exceptions are effects whose shader has no name in the game, and names that were lost.
 
 Known gaps:
 

@@ -909,7 +909,7 @@ impl ServerHandler for FissionServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("fission-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Clean-room Clickteam Fusion 2.5 / 2.5+ reverse-engineering MCP server. \
+                "Clickteam Fusion 2.5 / 2.5+ reverse-engineering MCP server. \
                  Call open_project(path) first, then navigate frames, objects, globals, extensions, \
                  paginated event sheets, and cross-references. Use extract_packed_binary to hand off \
                  bundled mmfs2.dll or .mfx extension DLLs to Ghidra MCP.",

@@ -28,7 +28,7 @@ fn print_line(line: std::fmt::Arguments<'_>) {
 #[command(
     name = "fission",
     version,
-    about = "Clean-room Clickteam Fusion 2.5 / 2.5+ inspector and decompiler"
+    about = "Clickteam Fusion 2.5 / 2.5+ inspector and decompiler"
 )]
 struct Cli {
     #[command(subcommand)]
