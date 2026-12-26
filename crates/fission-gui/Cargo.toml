@@ -15,6 +15,21 @@ path = "src/main.rs"
 [dependencies]
 eframe.workspace = true
 fission-core.workspace = true
+resvg.workspace = true
+rfd.workspace = true
+rodio.workspace = true
+serde.workspace = true
+
+# Speaking the PulseAudio protocol directly avoids needing ALSA headers to build on Linux.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+futures-executor.workspace = true
+pulseaudio.workspace = true
+
+[target.'cfg(not(all(unix, not(target_os = "macos"))))'.dependencies]
+rodio = { workspace = true, features = ["playback"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
 
 [lints]
 workspace = true

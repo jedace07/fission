@@ -1,0 +1,555 @@
+//! The application window: toolbar, navigation, status bar, and the open project.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::{self, RichText, Stroke, Ui, vec2};
+use fission_core::Project;
+use serde::{Deserialize, Serialize};
+
+use crate::audio::Player;
+use crate::command::{self, Command, GROUPS, ViewInput};
+use crate::cx::{Cx, Usage};
+use crate::icons::{self, Icon};
+use crate::images::ImageStore;
+use crate::jobs::{self, Jobs, Outcome};
+use crate::notice::Notices;
+use crate::place::{History, Section};
+use crate::style::{margin, size, space, text};
+use crate::theme::{self, Colors, ThemeKind};
+use crate::views::{self, Views};
+use crate::widgets::{self, Row};
+
+/// Preferences kept between sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    theme: ThemeKind,
+    volume: f32,
+    /// Most recently opened files, latest first.
+    recent: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeKind::System,
+            volume: 0.7,
+            recent: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    const MAX_RECENT: usize = 8;
+
+    fn remember(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(Self::MAX_RECENT);
+    }
+}
+
+/// An open project and everything the interface keeps about it.
+struct Document {
+    project: Arc<Project>,
+    /// Name shown in the toolbar.
+    title: String,
+    status: String,
+    usage: Usage,
+    images: ImageStore,
+    history: History,
+    views: Views,
+}
+
+impl Document {
+    fn new(ctx: &egui::Context, project: Project, path: &Path, took: std::time::Duration) -> Self {
+        let project = Arc::new(project);
+        let title = project
+            .summary()
+            .app_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| jobs::name(path));
+        let status = format!("{}  ·  opened in {} ms", path.display(), took.as_millis());
+        Self {
+            usage: Usage::new(&project),
+            images: ImageStore::new(ctx, &project),
+            history: History::default(),
+            views: Views::default(),
+            title,
+            status,
+            project,
+        }
+    }
+}
+
+pub struct App {
+    settings: Settings,
+    colors: Colors,
+    document: Option<Document>,
+    /// File being opened.
+    opening: Option<PathBuf>,
+    jobs: Jobs,
+    player: Player,
+    notices: Notices,
+    shortcuts_open: bool,
+    input: ViewInput,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        let settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+        let ctx = &cc.egui_ctx;
+        let colors = theme::resolve(settings.theme);
+        theme::apply(ctx, colors);
+
+        let mut app = Self {
+            player: Player::new(ctx, settings.volume),
+            jobs: Jobs::new(ctx),
+            settings,
+            colors,
+            document: None,
+            opening: None,
+            notices: Notices::default(),
+            shortcuts_open: false,
+            input: ViewInput::default(),
+        };
+        if let Some(path) = path {
+            app.open(path);
+        }
+        app
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.jobs.open(path.clone());
+        self.opening = Some(path);
+    }
+
+    /// Takes in the results of background work.
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Some(outcome) = self.jobs.poll() {
+            match outcome {
+                Outcome::Chosen(path) => self.open(path),
+                Outcome::Opened {
+                    project,
+                    path,
+                    took,
+                } => {
+                    // Skip a file that was replaced by another one before it finished.
+                    if self.opening.as_ref() != Some(&path) {
+                        continue;
+                    }
+                    self.opening = None;
+                    self.player.close();
+                    self.settings.remember(&path);
+                    let document = Document::new(ctx, *project, &path, took);
+                    let title = format!("{} — Fission", document.title);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                    self.document = Some(document);
+                }
+                Outcome::Saved(path) => {
+                    self.notices.info(format!("Saved {}", jobs::name(&path)));
+                }
+                Outcome::Failed(message) => {
+                    self.opening = None;
+                    self.notices.error(message);
+                }
+            }
+        }
+        if let Some(error) = self.player.poll() {
+            self.notices.error(error);
+        }
+        if let Some(document) = &mut self.document {
+            document.images.poll();
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, command: Command) {
+        match command {
+            Command::ChooseFile => self.jobs.choose_file(),
+            Command::Open(path) => self.open(path),
+            Command::ToggleShortcuts => self.shortcuts_open = !self.shortcuts_open,
+            Command::TogglePlayback => self.player.toggle(),
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::View(command) => self.input.push(command),
+            Command::Copy { text, what } => {
+                ctx.copy_text(text);
+                self.notices.info(format!("Copied {what}"));
+            }
+            Command::Go(_)
+            | Command::Section(_)
+            | Command::Back
+            | Command::Forward
+            | Command::Export(_)
+            | Command::PlaySound(_) => self.run_on_document(command),
+        }
+        ctx.request_repaint();
+    }
+
+    fn run_on_document(&mut self, command: Command) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        let history = &mut document.history;
+        match command {
+            Command::Go(place) => history.go(place),
+            Command::Section(section) => {
+                let mut place = history.current.clone();
+                place.section = section;
+                history.go(place);
+            }
+            Command::Back => history.back(),
+            Command::Forward => history.forward(),
+            Command::Export(export) => self.jobs.export(&document.project, export),
+            Command::PlaySound(index) => self.player.play(&document.project, index),
+            _ => {}
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        let colors = self.colors;
+        egui::Panel::top("toolbar")
+            .exact_size(size::TOOLBAR)
+            .frame(self.bar(margin::TOOLBAR))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.theme_menu(ui);
+                    command::SHORTCUTS.button(ui, Icon::Keyboard, commands);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        command::OPEN.button(ui, Icon::Open, commands);
+                        let history = self.document.as_ref().map(|d| &d.history);
+                        ui.add_enabled_ui(history.is_some_and(History::can_go_back), |ui| {
+                            command::BACK.button(ui, Icon::Back, commands);
+                        });
+                        ui.add_enabled_ui(history.is_some_and(History::can_go_forward), |ui| {
+                            command::FORWARD.button(ui, Icon::Forward, commands);
+                        });
+                        ui.add_space(space::SM);
+                        let Some(document) = &self.document else {
+                            return;
+                        };
+                        let title = RichText::new(&document.title).size(text::TITLE);
+                        ui.add(egui::Label::new(title).truncate());
+                        let summary = document.project.summary();
+                        let edition = if summary.plus { "2.5+" } else { "2.5" };
+                        let build = summary.ccn_header.product_build;
+                        widgets::accent_badge(ui, &format!("Fusion {edition}"), colors);
+                        widgets::badge(ui, &format!("build {build}"), colors);
+                    });
+                });
+            });
+    }
+
+    fn theme_menu(&mut self, ui: &mut Ui) {
+        let button = icons::button(ui, Icon::Theme, "Theme", false);
+        egui::Popup::menu(&button).show(|ui| {
+            for kind in ThemeKind::ALL {
+                let selected = self.settings.theme == kind;
+                if ui.selectable_label(selected, kind.label()).clicked() {
+                    self.settings.theme = kind;
+                    self.colors = theme::resolve(kind);
+                    theme::apply(ui.ctx(), self.colors);
+                }
+            }
+        });
+    }
+
+    /// Frame of the bars and panels around the content.
+    fn bar(&self, margin: egui::Margin) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.colors.panel)
+            .inner_margin(margin)
+    }
+
+    fn status_bar(&self, ui: &mut Ui) {
+        let status = match (&self.opening, &self.document) {
+            (Some(path), _) => format!("Opening {}…", jobs::name(path)),
+            (None, Some(document)) => document.status.clone(),
+            (None, None) => return,
+        };
+        egui::Panel::bottom("status_bar")
+            .exact_size(size::STATUS_BAR)
+            .frame(self.bar(margin::STATUS_BAR))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if self.opening.is_some() {
+                        ui.add(egui::Spinner::new().size(size::SMALL_ICON));
+                    }
+                    let label = RichText::new(status)
+                        .size(text::SMALL)
+                        .color(self.colors.muted);
+                    ui.add(egui::Label::new(label).truncate());
+                });
+            });
+    }
+
+    fn navigation(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let current = document.history.current.section;
+        egui::Panel::left("navigation")
+            .exact_size(size::SIDEBAR)
+            .resizable(false)
+            .frame(self.bar(margin::SIDEBAR))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for section in Section::ALL {
+                    // Groups the project's structure, its assets, and the analysis tools.
+                    match section {
+                        Section::Images | Section::References => {
+                            ui.add_space(space::LG);
+                        }
+                        _ => {}
+                    }
+                    let size = vec2(ui.available_width(), size::CONTROL);
+                    let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let count = count_of(&document.project, section)
+                        .map(widgets::count)
+                        .unwrap_or_default();
+                    let row = Row::new(section.label(), count).icon(section.icon());
+                    widgets::paint_row(ui, &response, &row, section == current, self.colors);
+                    if response.clicked() {
+                        commands.push(Command::Section(section));
+                    }
+                }
+            });
+    }
+
+    fn content(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        let Some(document) = &mut self.document else {
+            let frame = egui::Frame::new().fill(self.colors.canvas);
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(ui, |ui| self.welcome(ui, commands));
+            return;
+        };
+        let mut cx = Cx {
+            project: &document.project,
+            usage: &document.usage,
+            images: &mut document.images,
+            place: &mut document.history.current,
+            player: &self.player,
+            colors: self.colors,
+            input: &mut self.input,
+            commands,
+        };
+        document.views.show(ui, &mut cx);
+    }
+
+    fn welcome(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        const WIDTH: f32 = 420.0;
+        const MARK: f32 = 52.0;
+        let colors = self.colors;
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(WIDTH);
+            ui.add_space(ui.available_height() * 0.24);
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(MARK), egui::Sense::hover());
+            icons::paint(ui.painter(), Icon::Logo, rect.center(), MARK, colors.accent);
+            ui.add_space(space::SM);
+            ui.label(RichText::new("Fission").size(text::HEADING));
+            widgets::hint(
+                ui,
+                "See inside games made with Clickteam Fusion 2.5",
+                colors,
+            );
+            ui.add_space(space::XL);
+
+            let open = egui::Button::new("Open file")
+                .fill(theme::mix(colors.panel, colors.accent, 0.3))
+                .min_size(vec2(148.0, size::CONTROL + 4.0));
+            let shortcut = command::OPEN.shortcut_text(ui.ctx());
+            if ui.add(open).on_hover_text(shortcut).clicked() {
+                commands.push(Command::ChooseFile);
+            }
+            ui.add_space(space::XS);
+            widgets::hint(ui, "or drop an .exe, .dat, or .ccn file here", colors);
+
+            if self.settings.recent.is_empty() {
+                return;
+            }
+            ui.add_space(space::XL);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                widgets::caption(ui, "Recent", colors);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for path in &self.settings.recent {
+                    let size = vec2(ui.available_width(), size::ROW);
+                    let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let row = Row::new(jobs::name(path), "").icon(Icon::Window);
+                    widgets::paint_row(ui, &response, &row, false, colors);
+                    if response.clicked() {
+                        commands.push(Command::Open(path.clone()));
+                    }
+                    response.on_hover_text(path.display().to_string());
+                }
+            });
+        });
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let colors = self.colors;
+        let modal = egui::Modal::new(egui::Id::unique("shortcuts"));
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(margin::DIALOG);
+        let modal = modal.frame(frame).show(ctx, |ui| {
+            ui.set_width(660.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Keyboard shortcuts").size(text::TITLE));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    icons::small_button(ui, Icon::Close, "Close").clicked()
+                })
+                .inner
+            })
+            .inner
+                | {
+                    ui.add_space(space::SM);
+                    ui.spacing_mut().item_spacing.x = space::XL * 1.5;
+                    ui.columns(2, |columns| {
+                        for (i, (title, actions)) in GROUPS.iter().enumerate() {
+                            shortcut_group(&mut columns[i % 2], title, actions, colors);
+                        }
+                    });
+                    let sections = "Ctrl+1 to Ctrl+0 open the sections in the sidebar.";
+                    widgets::hint(ui, sections, colors);
+                    false
+                }
+        });
+        if modal.inner || modal.should_close() {
+            self.shortcuts_open = false;
+        }
+    }
+}
+
+fn shortcut_group(ui: &mut Ui, title: &str, actions: &[command::Action], colors: Colors) {
+    widgets::caption(ui, title, colors);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for action in actions {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(action.label).size(text::LABEL));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::badge(ui, &action.shortcut_text(ui.ctx()), colors);
+            });
+        });
+    }
+    ui.add_space(space::LG);
+}
+
+fn count_of(project: &Project, section: Section) -> Option<usize> {
+    Some(match section {
+        Section::Overview | Section::References => return None,
+        Section::Frames => project.frames().len(),
+        Section::Objects => project.objects().len(),
+        Section::Globals => project.global_values().len() + project.global_strings().len(),
+        Section::Extensions => project.extensions().len(),
+        Section::Images => project.image_entries().len(),
+        Section::Sounds => project.sound_entries().len(),
+        Section::Shaders => project.shaders().len(),
+        Section::Chunks => project.package().chunks().len(),
+    })
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            self.open(path);
+        }
+        for command in command::read_keyboard(&ctx, self.shortcuts_open) {
+            self.run(&ctx, command);
+        }
+        self.input.advance();
+
+        let mut commands = Vec::new();
+        self.toolbar(ui, &mut commands);
+        self.status_bar(ui);
+        views::player::show(ui, &mut self.player, self.colors, &mut commands);
+        self.navigation(ui, &mut commands);
+        self.content(ui, &mut commands);
+        self.shortcuts(&ctx);
+        self.notices.show(&ctx, self.colors, size::STATUS_BAR);
+        drop_hint(&ctx, self.colors);
+
+        for command in commands {
+            self.run(&ctx, command);
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.settings.volume = self.player.volume();
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}
+
+/// Covers the window while a file is held over it.
+fn drop_hint(ctx: &egui::Context, colors: Colors) {
+    if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("drop_hint"),
+    ));
+    let rect = ctx.content_rect();
+    painter.rect_filled(rect, 0.0, colors.canvas.gamma_multiply(0.85));
+    painter.rect_stroke(
+        rect.shrink(space::LG),
+        12.0,
+        Stroke::new(2.0, colors.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Drop to open",
+        egui::FontId::proportional(text::HEADING),
+        colors.text,
+    );
+}
+
+#[cfg(test)]
+impl App {
+    pub const fn has_document(&self) -> bool {
+        self.document.is_some()
+    }
+
+    /// Whether files, images, and sounds have finished loading.
+    pub fn is_settled(&self) -> bool {
+        let loading = self.document.as_ref().is_some_and(|d| d.images.is_busy());
+        let decoding = self.player.name().is_some() && self.player.clip().is_none();
+        self.opening.is_none() && !loading && !decoding
+    }
+
+    pub fn project(&self) -> Option<&Arc<Project>> {
+        self.document.as_ref().map(|d| &d.project)
+    }
+
+    pub fn place(&mut self) -> &mut crate::place::Place {
+        &mut self
+            .document
+            .as_mut()
+            .expect("an open project")
+            .history
+            .current
+    }
+
+    pub fn send(&mut self, ctx: &egui::Context, command: Command) {
+        self.run(ctx, command);
+    }
+
+    pub const fn player(&mut self) -> &mut Player {
+        &mut self.player
+    }
+
+    pub fn use_light_theme(&mut self, ctx: &egui::Context) {
+        self.colors = theme::resolve(ThemeKind::Paper);
+        theme::apply(ctx, self.colors);
+    }
+}

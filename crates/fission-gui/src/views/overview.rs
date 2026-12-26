@@ -1,0 +1,165 @@
+//! What the project is and how much of everything it has.
+
+use eframe::egui::{self, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
+
+use crate::command::Command;
+use crate::cx::Cx;
+use crate::icons;
+use crate::place::Section;
+use crate::style::{radius, size, space, text};
+use crate::{theme, widgets};
+
+const TILE: Vec2 = egui::vec2(168.0, 84.0);
+
+pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
+    super::body(ui, cx, |ui, cx| {
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(980.0);
+                tiles(ui, cx);
+                ui.add_space(space::XL);
+                application(ui, cx);
+                packed_files(ui, cx);
+            });
+    });
+}
+
+/// Counts that open their section.
+fn tiles(ui: &mut Ui, cx: &mut Cx<'_>) {
+    let project = cx.project;
+    let events: usize = project.frames().iter().map(|f| f.events.events.len()).sum();
+    let globals = project.global_values().len() + project.global_strings().len();
+    let tiles = [
+        (Section::Frames, project.frames().len(), "Frames".to_owned()),
+        (Section::Frames, events, "Events".to_owned()),
+        (
+            Section::Objects,
+            project.objects().len(),
+            "Objects".to_owned(),
+        ),
+        (Section::Globals, globals, "Global values".to_owned()),
+        (
+            Section::Extensions,
+            project.extensions().len(),
+            "Extensions".to_owned(),
+        ),
+        (
+            Section::Images,
+            project.image_entries().len(),
+            "Images".to_owned(),
+        ),
+        (
+            Section::Sounds,
+            project.sound_entries().len(),
+            "Sounds".to_owned(),
+        ),
+        (
+            Section::Shaders,
+            project.shaders().len(),
+            "Shaders".to_owned(),
+        ),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(space::MD);
+        for (section, value, label) in tiles {
+            if tile(ui, cx, section, value, &label) {
+                cx.commands.push(Command::Section(section));
+            }
+        }
+    });
+}
+
+fn tile(ui: &mut Ui, cx: &Cx<'_>, section: Section, value: usize, label: &str) -> bool {
+    let colors = cx.colors;
+    let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+    let fill = if response.hovered() {
+        theme::mix(colors.panel, colors.text, 0.06)
+    } else {
+        colors.panel
+    };
+    let stroke = Stroke::new(1.0, colors.border.gamma_multiply(0.6));
+    ui.painter()
+        .rect(rect, radius::CARD, fill, stroke, StrokeKind::Inside);
+    let inner = rect.shrink(14.0);
+    ui.painter().text(
+        inner.left_top(),
+        egui::Align2::LEFT_TOP,
+        widgets::count(value),
+        egui::FontId::proportional(text::HEADING),
+        colors.text,
+    );
+    ui.painter().text(
+        inner.left_bottom(),
+        egui::Align2::LEFT_BOTTOM,
+        label,
+        egui::FontId::proportional(text::LABEL),
+        colors.muted,
+    );
+    icons::paint(
+        ui.painter(),
+        section.icon(),
+        inner.right_top() + egui::vec2(-size::ICON / 2.0, size::ICON / 2.0),
+        size::ICON,
+        colors.accent,
+    );
+    response
+        .widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{value} {label}")));
+    response.clicked()
+}
+
+fn application(ui: &mut Ui, cx: &Cx<'_>) {
+    let (project, colors) = (cx.project, cx.colors);
+    let summary = project.summary();
+    let runtime = &summary.ccn_header;
+    widgets::section(ui, "Application", colors, |ui| {
+        widgets::property_grid(ui, "application", |ui| {
+            let mut optional = |label: &str, value: Option<&str>| {
+                if let Some(value) = value.filter(|v| !v.is_empty()) {
+                    widgets::property(ui, label, value, colors);
+                }
+            };
+            optional("Name", summary.app_name.as_deref());
+            optional("Author", summary.author.as_deref());
+            optional("Copyright", summary.copyright.as_deref());
+            optional("Editor file", summary.editor_filename.as_deref());
+
+            let edition = if summary.plus { "2.5+" } else { "2.5" };
+            let encoding = if runtime.unicode { "Unicode" } else { "ANSI" };
+            let engine = format!(
+                "Fusion {edition}, build {}, {encoding}",
+                runtime.product_build
+            );
+            widgets::property(ui, "Engine", engine, colors);
+            if let Some(header) = project.app_header() {
+                let window = format!(
+                    "{} × {} at {} frames per second",
+                    header.window_width, header.window_height, header.frame_rate
+                );
+                widgets::property(ui, "Window", window, colors);
+            }
+            widgets::property(ui, "File", summary.source_path.clone(), colors);
+        });
+    });
+}
+
+fn packed_files(ui: &mut Ui, cx: &Cx<'_>) {
+    let files = cx.project.package().packed_files();
+    if files.is_empty() {
+        return;
+    }
+    let title = format!("Packed files ({})", files.len());
+    widgets::section(ui, &title, cx.colors, |ui| {
+        egui::Grid::new("packed_files")
+            .num_columns(2)
+            .spacing([space::XL, 4.0])
+            .show(ui, |ui| {
+                for file in files {
+                    ui.label(RichText::new(&file.name).size(text::LABEL));
+                    let size = widgets::file_size(file.raw_size);
+                    widgets::hint(ui, &size, cx.colors);
+                    ui.end_row();
+                }
+            });
+    });
+}

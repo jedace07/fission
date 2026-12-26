@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle, Visuals};
 
-use crate::style::{radius, size, space, text};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::style::{motion, radius, size, space, text};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeKind {
+    #[default]
     System,
     Charcoal,
     Midnight,
@@ -52,9 +55,14 @@ pub struct Colors {
     pub muted: Color32,
     pub border: Color32,
     pub accent: Color32,
-    pub cond_color: Color32,
-    pub act_color: Color32,
-    pub group_color: Color32,
+    /// Conditions in event sheets.
+    pub condition: Color32,
+    /// Actions in event sheets.
+    pub action: Color32,
+    /// Event group titles and text literals.
+    pub literal: Color32,
+    pub number: Color32,
+    pub error: Color32,
     pub dark: bool,
 }
 
@@ -73,29 +81,24 @@ fn make_palette(canvas: [u8; 3], panel: [u8; 3], text: [u8; 3], accent: [u8; 3])
     let text = Color32::from_rgb(text[0], text[1], text[2]);
     let accent = Color32::from_rgb(accent[0], accent[1], accent[2]);
     let dark = is_dark(panel);
+    let pick = |on_dark: [u8; 3], on_light: [u8; 3]| {
+        let [r, g, b] = if dark { on_dark } else { on_light };
+        Color32::from_rgb(r, g, b)
+    };
     Colors {
         canvas,
         panel,
         raised: mix(panel, text, 0.065),
         text,
-        muted: mix(panel, text, 0.62),
+        // Mixing is linear, so dark text on a light panel fades much faster than the reverse.
+        muted: mix(panel, text, if dark { 0.62 } else { 0.86 }),
         border: mix(panel, text, 0.14),
         accent,
-        cond_color: if dark {
-            Color32::from_rgb(138, 198, 242)
-        } else {
-            Color32::from_rgb(30, 102, 180)
-        },
-        act_color: if dark {
-            Color32::from_rgb(154, 214, 152)
-        } else {
-            Color32::from_rgb(35, 128, 68)
-        },
-        group_color: if dark {
-            Color32::from_rgb(233, 183, 102)
-        } else {
-            Color32::from_rgb(168, 102, 22)
-        },
+        condition: pick([138, 198, 242], [30, 102, 180]),
+        action: pick([154, 214, 152], [35, 128, 68]),
+        literal: pick([233, 190, 122], [150, 88, 12]),
+        number: pick([214, 165, 232], [130, 62, 158]),
+        error: pick([236, 132, 132], [186, 48, 48]),
         dark,
     }
 }
@@ -151,7 +154,8 @@ pub fn apply(ctx: &egui::Context, colors: Colors) {
     style.spacing.button_padding = egui::vec2(space::MD, 6.0);
     style.spacing.interact_size.y = size::CONTROL;
     style.spacing.menu_margin = egui::Margin::same(6);
-    style.animation_time = 0.14;
+    style.spacing.slider_width = 120.0;
+    style.animation_time = motion::FADE_IN;
 
     style.visuals.panel_fill = colors.panel;
     style.visuals.window_fill = colors.panel;
@@ -165,6 +169,7 @@ pub fn apply(ctx: &egui::Context, colors: Colors) {
     style.visuals.selection.bg_fill = mix(colors.panel, colors.accent, 0.28);
     style.visuals.selection.stroke = Stroke::new(1.0, colors.accent);
     style.visuals.hyperlink_color = colors.accent;
+    style.visuals.handle_shape = egui::style::HandleShape::Circle;
     style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
     style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, colors.text);
 
