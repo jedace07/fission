@@ -1,0 +1,24 @@
+[package]
+name = "fission-core"
+description = "Clean-room Clickteam Fusion 2.5 / 2.5+ container, chunk, event, xref, and asset library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+encoding_rs.workspace = true
+flate2.workspace = true
+image.workspace = true
+lz4_flex.workspace = true
+memmap2.workspace = true
+pelite.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "fission-gui"
+description = "Native eframe/egui inspector for Clickteam Fusion projects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "fission-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+fission-core.workspace = true
+
+[lints]
+workspace = true
