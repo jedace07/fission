@@ -1,15 +1,20 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 
 use rayon::prelude::*;
 
 use crate::ace::AceDatabase;
+use crate::assets::{
+    DecodedImage, DecodedSound, ImageEntry, SoundEntry, decode_image, decode_sound,
+    index_image_bank, index_sound_bank,
+};
 use crate::ast::{
     AppHeader, BinaryFileEntry, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
     ShaderEntry,
 };
-use crate::chunks::chunk_id;
-use crate::error::Result;
+use crate::chunks::{ChunkEncoding, chunk_id};
+use crate::error::{FissionError, Result};
 use crate::parse::{app, frames, objects};
 use crate::xref::XrefIndex;
 use crate::{Package, ProjectSummary};
@@ -28,6 +33,10 @@ pub struct Project {
     binary_files: Vec<BinaryFileEntry>,
     shaders: Vec<ShaderEntry>,
     frames: Vec<Frame>,
+    image_bank_range: Option<Range<usize>>,
+    image_entries: Vec<ImageEntry>,
+    sound_bank_range: Option<Range<usize>>,
+    sound_entries: Vec<SoundEntry>,
     ace_db: AceDatabase,
     xrefs: XrefIndex,
 }
@@ -123,6 +132,33 @@ impl Project {
         let ace_db = AceDatabase::from_container(package.container(), &extensions);
         let xrefs = XrefIndex::build(&frames);
 
+        // Lazily index ImageBank and SoundBank offsets directly inside the mmap (zero pixel/audio decoding).
+        let image_bank_chunk = package
+            .chunks()
+            .iter()
+            .find(|c| c.id == chunk_id::IMAGE_BANK && c.encoding == ChunkEncoding::Raw);
+        let (image_bank_range, image_entries) = if let Some(ch) = image_bank_chunk {
+            let range = ch.data_range();
+            let entries = index_image_bank(&package.container().bytes()[range.clone()], ctx)
+                .unwrap_or_default();
+            (Some(range), entries)
+        } else {
+            (None, Vec::new())
+        };
+
+        let sound_bank_chunk = package
+            .chunks()
+            .iter()
+            .find(|c| c.id == chunk_id::SOUND_BANK && c.encoding == ChunkEncoding::Raw);
+        let (sound_bank_range, sound_entries) = if let Some(ch) = sound_bank_chunk {
+            let range = ch.data_range();
+            let entries =
+                index_sound_bank(&package.container().bytes()[range.clone()]).unwrap_or_default();
+            (Some(range), entries)
+        } else {
+            (None, Vec::new())
+        };
+
         Ok(Self {
             package,
             app_header,
@@ -134,6 +170,10 @@ impl Project {
             binary_files,
             shaders,
             frames,
+            image_bank_range,
+            image_entries,
+            sound_bank_range,
+            sound_entries,
             ace_db,
             xrefs,
         })
@@ -203,6 +243,56 @@ impl Project {
     #[must_use]
     pub const fn xrefs(&self) -> &XrefIndex {
         &self.xrefs
+    }
+
+    #[must_use]
+    pub fn image_entries(&self) -> &[ImageEntry] {
+        &self.image_entries
+    }
+
+    #[must_use]
+    pub fn sound_entries(&self) -> &[SoundEntry] {
+        &self.sound_entries
+    }
+
+    /// Decodes a single image entry by index on demand from the memory-mapped `ImageBank`.
+    pub fn decode_image_by_index(&self, index: usize) -> Result<DecodedImage> {
+        let range = self
+            .image_bank_range
+            .as_ref()
+            .ok_or_else(|| FissionError::NotFound("project has no ImageBank".into()))?;
+        let entry = self
+            .image_entries
+            .get(index)
+            .ok_or_else(|| FissionError::NotFound(format!("image index {index} out of range")))?;
+        decode_image(&self.package.container().bytes()[range.clone()], entry)
+    }
+
+    /// Decodes a single image entry by Clickteam handle on demand.
+    pub fn decode_image_by_handle(&self, handle: u32) -> Result<DecodedImage> {
+        let idx = self
+            .image_entries
+            .iter()
+            .position(|e| e.handle == handle)
+            .ok_or_else(|| FissionError::NotFound(format!("image handle {handle} not found")))?;
+        self.decode_image_by_index(idx)
+    }
+
+    /// Decodes a single sound entry by index on demand from the memory-mapped `SoundBank`.
+    pub fn decode_sound_by_index(&self, index: usize) -> Result<DecodedSound> {
+        let range = self
+            .sound_bank_range
+            .as_ref()
+            .ok_or_else(|| FissionError::NotFound("project has no SoundBank".into()))?;
+        let entry = self
+            .sound_entries
+            .get(index)
+            .ok_or_else(|| FissionError::NotFound(format!("sound index {index} out of range")))?;
+        decode_sound(
+            &self.package.container().bytes()[range.clone()],
+            entry,
+            self.package.context(),
+        )
     }
 
     #[must_use]

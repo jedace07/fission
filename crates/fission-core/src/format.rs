@@ -33,10 +33,18 @@ pub fn format_frame_events(project: &Project, frame_index: usize) -> Option<Stri
                     .first()
                     .and_then(|p| match &p.value {
                         ParameterValue::Group { name, id, flags } => {
-                            let active = if (flags & 0x01) != 0 { " [inactive]" } else { "" };
+                            let active = if (flags & 0x01) != 0 {
+                                " [inactive]"
+                            } else {
+                                ""
+                            };
                             Some(format!(
                                 "{} (id={id}){active}",
-                                if name.is_empty() { "<unnamed>" } else { name.as_str() }
+                                if name.is_empty() {
+                                    "<unnamed>"
+                                } else {
+                                    name.as_str()
+                                }
                             ))
                         }
                         _ => None,
@@ -150,9 +158,7 @@ pub fn format_parameter(project: &Project, param: &Parameter, _parent_type: i16)
             ..
         } => resolve_subject(project, *object_type, *object_info),
         ParameterValue::Time {
-            timer,
-            comparison,
-            ..
+            timer, comparison, ..
         } => format!("{} {}ms", comparison_op(*comparison), timer),
         ParameterValue::Short(v) => {
             if param.code == 49 {

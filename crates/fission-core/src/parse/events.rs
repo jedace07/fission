@@ -440,7 +440,9 @@ fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> Para
         }
         // Extension custom binary parameter
         55 => {
-            if let (Ok(size), Ok(ext_type), Ok(ext_code)) = (r.read_u16(), r.read_u16(), r.read_u16()) {
+            if let (Ok(size), Ok(ext_type), Ok(ext_code)) =
+                (r.read_u16(), r.read_u16(), r.read_u16())
+            {
                 return ParameterValue::Extension {
                     size,
                     ext_type,
@@ -521,7 +523,10 @@ fn parse_packed_variables(payload: &[u8]) -> Result<Vec<PackedVariableEntry>> {
     Ok(entries)
 }
 
-fn parse_expression_list(payload: &[u8], ctx: &ParseContext) -> Result<(i16, Vec<ExpressionToken>)> {
+fn parse_expression_list(
+    payload: &[u8],
+    ctx: &ParseContext,
+) -> Result<(i16, Vec<ExpressionToken>)> {
     let mut r = ByteReader::new(payload);
     let comparison = r.read_i16()?;
     let mut tokens = Vec::new();

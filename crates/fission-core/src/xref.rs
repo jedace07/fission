@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::ast::{
-    ExpressionData, ExpressionToken, Frame, Parameter, ParameterValue,
-};
+use crate::ast::{ExpressionData, ExpressionToken, Frame, Parameter, ParameterValue};
 
 /// Whether a cross-reference reads, writes, invokes, or mentions a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -60,7 +58,12 @@ impl XrefIndex {
                     if cnd.object_type >= 0 && (cnd.object_info & 0x8000) == 0 {
                         idx.push_object(
                             cnd.object_info,
-                            hit(frame, ev.index, XrefRole::Read, format!("condition ({}, {})", cnd.object_type, cnd.num)),
+                            hit(
+                                frame,
+                                ev.index,
+                                XrefRole::Read,
+                                format!("condition ({}, {})", cnd.object_type, cnd.num),
+                            ),
                         );
                     }
                     if cnd.object_type >= 32 {
@@ -80,21 +83,33 @@ impl XrefIndex {
                         }
                     }
                     // Compare Global Value (-1, -8 or -28..-39)
-                    if cnd.object_type == -1 && (cnd.num == -8 || (-39..=-28).contains(&cnd.num))
+                    if cnd.object_type == -1
+                        && (cnd.num == -8 || (-39..=-28).contains(&cnd.num))
                         && let Some(gv) = extract_var_index(cnd.parameters.first())
                     {
                         idx.push_global_value(
                             gv,
-                            hit(frame, ev.index, XrefRole::Read, "Compare Global Value".into()),
+                            hit(
+                                frame,
+                                ev.index,
+                                XrefRole::Read,
+                                "Compare Global Value".into(),
+                            ),
                         );
                     }
                     // Compare Global String (-1, -9)
-                    if cnd.object_type == -1 && cnd.num == -9
+                    if cnd.object_type == -1
+                        && cnd.num == -9
                         && let Some(gs) = extract_var_index(cnd.parameters.first())
                     {
                         idx.push_global_string(
                             gs,
-                            hit(frame, ev.index, XrefRole::Read, "Compare Global String".into()),
+                            hit(
+                                frame,
+                                ev.index,
+                                XrefRole::Read,
+                                "Compare Global String".into(),
+                            ),
                         );
                     }
 
@@ -107,7 +122,12 @@ impl XrefIndex {
                     if act.object_type >= 0 && (act.object_info & 0x8000) == 0 {
                         idx.push_object(
                             act.object_info,
-                            hit(frame, ev.index, XrefRole::Write, format!("action ({}, {})", act.object_type, act.num)),
+                            hit(
+                                frame,
+                                ev.index,
+                                XrefRole::Write,
+                                format!("action ({}, {})", act.object_type, act.num),
+                            ),
                         );
                     }
                     if act.object_type >= 32 {
@@ -132,16 +152,23 @@ impl XrefIndex {
                         }
                     }
                     // Set/Add/Sub Global Value (-1, 3..=5 | 26..=28)
-                    if act.object_type == -1 && matches!(act.num, 3..=5 | 26..=28)
+                    if act.object_type == -1
+                        && matches!(act.num, 3..=5 | 26..=28)
                         && let Some(gv) = extract_var_index(act.parameters.first())
                     {
                         idx.push_global_value(
                             gv,
-                            hit(frame, ev.index, XrefRole::Write, format!("Global Value action {}", act.num)),
+                            hit(
+                                frame,
+                                ev.index,
+                                XrefRole::Write,
+                                format!("Global Value action {}", act.num),
+                            ),
                         );
                     }
                     // Set Global String (-1, 19)
-                    if act.object_type == -1 && act.num == 19
+                    if act.object_type == -1
+                        && act.num == 19
                         && let Some(gs) = extract_var_index(act.parameters.first())
                     {
                         idx.push_global_string(
@@ -197,7 +224,13 @@ impl XrefIndex {
         names
     }
 
-    fn index_parameter(&mut self, frame: &Frame, event_index: usize, p: &Parameter, role: XrefRole) {
+    fn index_parameter(
+        &mut self,
+        frame: &Frame,
+        event_index: usize,
+        p: &Parameter,
+        role: XrefRole,
+    ) {
         match &p.value {
             ParameterValue::Object { object_info, .. }
             | ParameterValue::Create { object_info, .. }
@@ -245,7 +278,12 @@ impl XrefIndex {
             if tok.object_type >= 0 && tok.object_info != 0 && (tok.object_info & 0x8000) == 0 {
                 self.push_object(
                     tok.object_info,
-                    hit(frame, event_index, XrefRole::Read, format!("expr ({}, {})", tok.object_type, tok.num)),
+                    hit(
+                        frame,
+                        event_index,
+                        XrefRole::Read,
+                        format!("expr ({}, {})", tok.object_type, tok.num),
+                    ),
                 );
             }
             if tok.object_type >= 32 {
@@ -259,19 +297,34 @@ impl XrefIndex {
                 (-1, 24, ExpressionData::VariableIndex(i)) => {
                     self.push_global_value(
                         usize::from(*i),
-                        hit(frame, event_index, XrefRole::Read, "expr GlobalValue".into()),
+                        hit(
+                            frame,
+                            event_index,
+                            XrefRole::Read,
+                            "expr GlobalValue".into(),
+                        ),
                     );
                 }
                 (-1, 50, ExpressionData::VariableIndex(i)) => {
                     self.push_global_string(
                         usize::from(*i),
-                        hit(frame, event_index, XrefRole::Read, "expr GlobalString".into()),
+                        hit(
+                            frame,
+                            event_index,
+                            XrefRole::Read,
+                            "expr GlobalString".into(),
+                        ),
                     );
                 }
                 (-1, 3, ExpressionData::String(s)) if !s.is_empty() => {
                     self.string_literals.push((
                         s.clone(),
-                        hit(frame, event_index, XrefRole::Read, format!("expr string {s:?}")),
+                        hit(
+                            frame,
+                            event_index,
+                            XrefRole::Read,
+                            format!("expr string {s:?}"),
+                        ),
                     ));
                 }
                 _ => {}
@@ -296,7 +349,10 @@ impl XrefIndex {
     }
 
     fn push_ext_ace(&mut self, object_type: i16, num: i16, h: XrefHit) {
-        self.extension_aces.entry((object_type, num)).or_default().push(h);
+        self.extension_aces
+            .entry((object_type, num))
+            .or_default()
+            .push(h);
     }
 }
 

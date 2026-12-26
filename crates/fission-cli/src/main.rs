@@ -98,6 +98,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Extract images (PNG), sounds (WAV/OGG/MP3), and shaders from a Clickteam game
+    Dump {
+        path: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long)]
+        images: bool,
+        #[arg(long)]
+        sounds: bool,
+        #[arg(long)]
+        shaders: bool,
+        /// Limit count per asset kind (useful for quick inspection)
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -450,6 +465,84 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+            }
+        }
+        Command::Dump {
+            path,
+            output,
+            images,
+            sounds,
+            shaders,
+            limit,
+        } => {
+            let proj = Project::open(&path)?;
+            let dump_all = !images && !sounds && !shaders;
+            if dump_all || images {
+                let dir = output.join("images");
+                fs::create_dir_all(&dir)?;
+                let max_n = limit
+                    .unwrap_or(proj.image_entries().len())
+                    .min(proj.image_entries().len());
+                let mut ok = 0usize;
+                for i in 0..max_n {
+                    if let Ok(img) = proj.decode_image_by_index(i)
+                        && let Ok(png) = img.to_png_bytes()
+                    {
+                        fs::write(dir.join(format!("{:05}.png", img.handle)), png)?;
+                        ok += 1;
+                    }
+                }
+                println!("Dumped {ok}/{max_n} images to {}", dir.display());
+            }
+            if dump_all || sounds {
+                let dir = output.join("sounds");
+                fs::create_dir_all(&dir)?;
+                let max_n = limit
+                    .unwrap_or(proj.sound_entries().len())
+                    .min(proj.sound_entries().len());
+                let mut ok = 0usize;
+                for i in 0..max_n {
+                    if let Ok(snd) = proj.decode_sound_by_index(i) {
+                        let safe: String = snd
+                            .name
+                            .chars()
+                            .map(|c| {
+                                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                                    c
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let fname = format!("{:04}_{}.{}", snd.handle, safe.trim(), snd.extension);
+                        fs::write(dir.join(fname), snd.data)?;
+                        ok += 1;
+                    }
+                }
+                println!("Dumped {ok}/{max_n} sounds to {}", dir.display());
+            }
+            if dump_all || shaders {
+                let dir = output.join("shaders");
+                fs::create_dir_all(&dir)?;
+                for sh in proj.shaders() {
+                    let safe: String = sh
+                        .name
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    fs::write(dir.join(format!("{:03}_{safe}.fx", sh.index)), &sh.code)?;
+                }
+                println!(
+                    "Dumped {} shaders to {}",
+                    proj.shaders().len(),
+                    dir.display()
+                );
             }
         }
     }

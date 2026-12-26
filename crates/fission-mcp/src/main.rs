@@ -144,6 +144,28 @@ struct GetShaderArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ListAssetsArgs {
+    project_id: String,
+    /// Asset kind: `"images"` or `"sounds"`.
+    kind: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_limit_100")]
+    limit: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ExportAssetArgs {
+    project_id: String,
+    /// Asset kind: `"image"` (writes PNG) or `"sound"` (writes WAV/OGG/MP3).
+    kind: String,
+    /// Zero-based index from `list_assets`.
+    index: usize,
+    /// Destination file path on disk.
+    output_path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct InspectRawChunkArgs {
     project_id: String,
     /// Top-level chunk index from `list_chunks`.
@@ -174,19 +196,18 @@ fn default_text_format() -> String {
 
 #[tool_router]
 impl FissionServer {
-    #[tool(description = "Open a Clickteam Fusion .exe, .dat, or .ccn file lazily (mmap-backed), parse structure/events, build cross-references, and return a project_id + summary.")]
+    #[tool(
+        description = "Open a Clickteam Fusion .exe, .dat, or .ccn file lazily (mmap-backed), parse structure/events, build cross-references, and return a project_id + summary."
+    )]
     fn open_project(
         &self,
         Parameters(args): Parameters<OpenProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let project = Project::open(&args.path)
-            .map_err(|e| McpError::invalid_params(format!("failed to open '{}': {e}", args.path), None))?;
+        let project = Project::open(&args.path).map_err(|e| {
+            McpError::invalid_params(format!("failed to open '{}': {e}", args.path), None)
+        })?;
         let summary = project.summary();
-        let total_events: usize = project
-            .frames()
-            .iter()
-            .map(|f| f.events.events.len())
-            .sum();
+        let total_events: usize = project.frames().iter().map(|f| f.events.events.len()).sum();
 
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let project_id = format!("proj-{id_num}");
@@ -201,6 +222,8 @@ impl FissionServer {
             "global_value_count": project.global_values().len(),
             "global_string_count": project.global_strings().len(),
             "shader_count": project.shaders().len(),
+            "image_count": project.image_entries().len(),
+            "sound_count": project.sound_entries().len(),
             "binary_file_count": project.binary_files().len(),
             "total_event_count": total_events,
             "fastloop_count": project.xrefs().fastloop_names().len(),
@@ -250,7 +273,9 @@ impl FissionServer {
         json_ok(&json!({ "closed": removed, "project_id": args.project_id }))
     }
 
-    #[tool(description = "List all frames in an open Clickteam project with dimensions, layer/instance/event counts.")]
+    #[tool(
+        description = "List all frames in an open Clickteam project with dimensions, layer/instance/event counts."
+    )]
     fn list_frames(
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
@@ -276,14 +301,19 @@ impl FissionServer {
         json_ok(&json!({ "frames": frames }))
     }
 
-    #[tool(description = "Get detailed frame layout: layers, placed object instances (with resolved names), and qualifiers.")]
+    #[tool(
+        description = "Get detailed frame layout: layers, placed object instances (with resolved names), and qualifiers."
+    )]
     fn get_frame(
         &self,
         Parameters(args): Parameters<FrameArgs>,
     ) -> Result<CallToolResult, McpError> {
         let proj = self.get_project(&args.project_id)?;
         let frame = proj.frames().get(args.frame_index).ok_or_else(|| {
-            McpError::invalid_params(format!("frame_index {} out of range", args.frame_index), None)
+            McpError::invalid_params(
+                format!("frame_index {} out of range", args.frame_index),
+                None,
+            )
         })?;
         let instances: Vec<Value> = frame
             .instances
@@ -316,7 +346,9 @@ impl FissionServer {
         }))
     }
 
-    #[tool(description = "List objects defined in the project with optional substring filter and pagination.")]
+    #[tool(
+        description = "List objects defined in the project with optional substring filter and pagination."
+    )]
     fn list_objects(
         &self,
         Parameters(args): Parameters<ListObjectsArgs>,
@@ -353,7 +385,9 @@ impl FissionServer {
         json_ok(&json!({ "total": total, "offset": args.offset, "objects": page }))
     }
 
-    #[tool(description = "Get full metadata for a single object by handle (alterable values/strings, flags, qualifiers, initial paragraphs/counter).")]
+    #[tool(
+        description = "Get full metadata for a single object by handle (alterable values/strings, flags, qualifiers, initial paragraphs/counter)."
+    )]
     fn get_object(
         &self,
         Parameters(args): Parameters<GetObjectArgs>,
@@ -362,10 +396,15 @@ impl FissionServer {
         let obj = proj.object_by_handle(args.handle).ok_or_else(|| {
             McpError::invalid_params(format!("object handle {} not found", args.handle), None)
         })?;
-        json_ok(&serde_json::to_value(obj).map_err(|e| McpError::internal_error(e.to_string(), None))?)
+        json_ok(
+            &serde_json::to_value(obj)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+        )
     }
 
-    #[tool(description = "List all Global Values and Global Strings with their names and initial values.")]
+    #[tool(
+        description = "List all Global Values and Global Strings with their names and initial values."
+    )]
     fn list_globals(
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
@@ -377,7 +416,9 @@ impl FissionServer {
         }))
     }
 
-    #[tool(description = "List all Clickteam .mfx extensions referenced by the project, PackData availability, and any auto-extracted ACE schemas.")]
+    #[tool(
+        description = "List all Clickteam .mfx extensions referenced by the project, PackData availability, and any auto-extracted ACE schemas."
+    )]
     fn list_extensions(
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
@@ -415,23 +456,23 @@ impl FissionServer {
         json_ok(&json!({ "extensions": rows }))
     }
 
-    #[tool(description = "Read paginated events from a frame's Event Sheet as readable pseudocode (format='text') or structured AST (format='json').")]
+    #[tool(
+        description = "Read paginated events from a frame's Event Sheet as readable pseudocode (format='text') or structured AST (format='json')."
+    )]
     fn get_events(
         &self,
         Parameters(args): Parameters<GetEventsArgs>,
     ) -> Result<CallToolResult, McpError> {
         let proj = self.get_project(&args.project_id)?;
         let frame = proj.frames().get(args.frame_index).ok_or_else(|| {
-            McpError::invalid_params(format!("frame_index {} out of range", args.frame_index), None)
+            McpError::invalid_params(
+                format!("frame_index {} out of range", args.frame_index),
+                None,
+            )
         })?;
         let total = frame.events.events.len();
         let limit = args.limit.min(200);
-        let slice = frame
-            .events
-            .events
-            .iter()
-            .skip(args.offset)
-            .take(limit);
+        let slice = frame.events.events.iter().skip(args.offset).take(limit);
 
         if args.format.eq_ignore_ascii_case("json") {
             let items: Vec<_> = slice.collect();
@@ -458,7 +499,9 @@ impl FissionServer {
         }
     }
 
-    #[tool(description = "Search across formatted event sheets (one frame or all frames) for a case-insensitive substring.")]
+    #[tool(
+        description = "Search across formatted event sheets (one frame or all frames) for a case-insensitive substring."
+    )]
     fn search_events(
         &self,
         Parameters(args): Parameters<SearchEventsArgs>,
@@ -502,7 +545,9 @@ impl FissionServer {
         }))
     }
 
-    #[tool(description = "Find cross-references across all frames for a global_value, global_string, object, fastloop, sample, extension_ace ('otype:num'), or string.")]
+    #[tool(
+        description = "Find cross-references across all frames for a global_value, global_string, object, fastloop, sample, extension_ace ('otype:num'), or string."
+    )]
     fn find_xrefs(
         &self,
         Parameters(args): Parameters<FindXrefsArgs>,
@@ -513,7 +558,10 @@ impl FissionServer {
                 McpError::invalid_params("global_value target must be a non-negative integer", None)
             })?),
             "global_string" => XrefTarget::GlobalString(args.target.parse().map_err(|_| {
-                McpError::invalid_params("global_string target must be a non-negative integer", None)
+                McpError::invalid_params(
+                    "global_string target must be a non-negative integer",
+                    None,
+                )
             })?),
             "object" => XrefTarget::Object(args.target.parse().map_err(|_| {
                 McpError::invalid_params("object target must be a u16 handle", None)
@@ -572,7 +620,9 @@ impl FissionServer {
         json_ok(&json!({ "total_hits": total, "hits": rows }))
     }
 
-    #[tool(description = "List all fastloop names referenced in Start Loop / On Loop events across the project.")]
+    #[tool(
+        description = "List all fastloop names referenced in Start Loop / On Loop events across the project."
+    )]
     fn list_fastloops(
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
@@ -581,7 +631,9 @@ impl FissionServer {
         json_ok(&json!({ "fastloops": proj.xrefs().fastloop_names() }))
     }
 
-    #[tool(description = "List packed native binaries (mmfs2.dll, *.mfx), embedded binary files, shaders, and top-level chunks.")]
+    #[tool(
+        description = "List packed native binaries (mmfs2.dll, *.mfx), embedded binary files, shaders, and top-level chunks."
+    )]
     fn list_packed_files(
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
@@ -607,7 +659,9 @@ impl FissionServer {
         }))
     }
 
-    #[tool(description = "Extract a bundled native binary (mmfs2.dll or *.mfx extension DLL) from PackData to disk for Ghidra MCP analysis.")]
+    #[tool(
+        description = "Extract a bundled native binary (mmfs2.dll or *.mfx extension DLL) from PackData to disk for Ghidra MCP analysis."
+    )]
     fn extract_packed_binary(
         &self,
         Parameters(args): Parameters<ExtractBinaryArgs>,
@@ -653,10 +707,103 @@ impl FissionServer {
         let shader = proj.shaders().get(args.index).ok_or_else(|| {
             McpError::invalid_params(format!("shader index {} out of range", args.index), None)
         })?;
-        json_ok(&serde_json::to_value(shader).map_err(|e| McpError::internal_error(e.to_string(), None))?)
+        json_ok(
+            &serde_json::to_value(shader)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+        )
     }
 
-    #[tool(description = "Decode a top-level CCN chunk and return its size and hex/ASCII preview for low-level format inspection.")]
+    #[tool(
+        description = "List indexed images or sounds in the project lazily (paginated) without decoding pixel/audio payloads."
+    )]
+    fn list_assets(
+        &self,
+        Parameters(args): Parameters<ListAssetsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let proj = self.get_project(&args.project_id)?;
+        let limit = args.limit.min(500);
+        match args.kind.to_ascii_lowercase().as_str() {
+            "images" | "image" => {
+                let all = proj.image_entries();
+                let page: Vec<_> = all.iter().skip(args.offset).take(limit).collect();
+                json_ok(
+                    &json!({ "kind": "images", "total": all.len(), "offset": args.offset, "items": page }),
+                )
+            }
+            "sounds" | "sound" => {
+                let all = proj.sound_entries();
+                let page: Vec<_> = all.iter().skip(args.offset).take(limit).collect();
+                json_ok(
+                    &json!({ "kind": "sounds", "total": all.len(), "offset": args.offset, "items": page }),
+                )
+            }
+            other => Err(McpError::invalid_params(
+                format!("unsupported asset kind '{other}'; expected 'images' or 'sounds'"),
+                None,
+            )),
+        }
+    }
+
+    #[tool(
+        description = "Decode and export a single image (as PNG) or sound (as WAV/OGG/MP3) on demand to disk."
+    )]
+    fn export_asset(
+        &self,
+        Parameters(args): Parameters<ExportAssetArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let proj = self.get_project(&args.project_id)?;
+        let dest = PathBuf::from(&args.output_path);
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        }
+
+        match args.kind.to_ascii_lowercase().as_str() {
+            "image" | "images" => {
+                let img = proj
+                    .decode_image_by_index(args.index)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                let png = img
+                    .to_png_bytes()
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                fs::write(&dest, &png)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                json_ok(&json!({
+                    "kind": "image",
+                    "handle": img.handle,
+                    "width": img.width,
+                    "height": img.height,
+                    "bytes_written": png.len(),
+                    "output_path": dest.display().to_string(),
+                }))
+            }
+            "sound" | "sounds" => {
+                let snd = proj
+                    .decode_sound_by_index(args.index)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                fs::write(&dest, &snd.data)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                json_ok(&json!({
+                    "kind": "sound",
+                    "handle": snd.handle,
+                    "name": snd.name,
+                    "detected_extension": snd.extension,
+                    "bytes_written": snd.data.len(),
+                    "output_path": dest.display().to_string(),
+                }))
+            }
+            other => Err(McpError::invalid_params(
+                format!("unsupported asset kind '{other}'; expected 'image' or 'sound'"),
+                None,
+            )),
+        }
+    }
+
+    #[tool(
+        description = "Decode a top-level CCN chunk and return its size and hex/ASCII preview for low-level format inspection."
+    )]
     fn inspect_raw_chunk(
         &self,
         Parameters(args): Parameters<InspectRawChunkArgs>,
@@ -685,7 +832,13 @@ impl FissionServer {
         }
         let ascii: String = slice
             .iter()
-            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
         json_ok(&json!({
             "chunk": entry,

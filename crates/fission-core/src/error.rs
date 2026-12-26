@@ -7,7 +7,9 @@ pub enum FissionError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("unexpected end of data at offset {offset:#x} (needed {needed} bytes, remaining {remaining})")]
+    #[error(
+        "unexpected end of data at offset {offset:#x} (needed {needed} bytes, remaining {remaining})"
+    )]
     UnexpectedEof {
         offset: usize,
         needed: usize,

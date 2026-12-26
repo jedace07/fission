@@ -243,9 +243,9 @@ impl Container {
 
     /// Returns the raw (possibly compressed) bytes of a packed file entry.
     pub fn raw_packed_file(&self, entry: &PackedFileEntry) -> Result<&[u8]> {
-        self.bytes()
-            .get(entry.range())
-            .ok_or_else(|| FissionError::InvalidPackData(format!("entry '{}' out of bounds", entry.name)))
+        self.bytes().get(entry.range()).ok_or_else(|| {
+            FissionError::InvalidPackData(format!("entry '{}' out of bounds", entry.name))
+        })
     }
 
     /// Extracts a packed file entry, automatically inflating zlib-compressed payloads.
@@ -362,9 +362,7 @@ fn parse_pack_data(reader: &mut ByteReader<'_>) -> Result<(u32, Vec<PackedFileEn
         let data_len = reader.read_u32()? as usize;
         let data_offset = reader.position();
         let data_slice = reader.read_bytes(data_len).map_err(|e| {
-            FissionError::InvalidPackData(format!(
-                "entry #{idx} ('{name}') payload truncated: {e}"
-            ))
+            FissionError::InvalidPackData(format!("entry #{idx} ('{name}') payload truncated: {e}"))
         })?;
         let compressed = looks_like_zlib(data_slice);
         entries.push(PackedFileEntry {

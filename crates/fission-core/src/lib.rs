@@ -1,4 +1,5 @@
 pub mod ace;
+pub mod assets;
 pub mod ast;
 pub mod chunks;
 pub mod container;
@@ -17,7 +18,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::chunks::{ChunkEntry, ParseContext, chunk_id, decode_chunk_payload, derive_cipher, scan_chunks};
+use crate::chunks::{
+    ChunkEntry, ParseContext, chunk_id, decode_chunk_payload, derive_cipher, scan_chunks,
+};
 use crate::container::{CcnHeader, Container, ContainerKind, PackedFileEntry};
 use crate::error::Result;
 use crate::reader::ByteReader;

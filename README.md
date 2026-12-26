@@ -2,22 +2,75 @@
 
 A clean-room, cross-platform Clickteam Fusion 2.5 / 2.5+ inspector, event sheet decompiler, asset extractor, MCP server, and native desktop GUI written in Rust.
 
-## Features
+## Highlights
 
-- **Memory-mapped & lazy:** Opens multi-gigabyte Clickteam executables in milliseconds without decoding asset banks upfront.
-- **Zero-global pure Rust core (`fission-core`):** Explicit `ParseContext`, immutable AST, separate normalization/de-optimization pass, cross-reference index, and pure-Rust PE resource extraction for `.mfx` extensions.
-- **Scriptable CLI (`fission-cli`):** Inspect metadata, list/dump chunks, unpack `PackData` (`mmfs2.dll` / `.mfx`), decompile event sheets (text/JSON), query xrefs, and extract assets.
-- **MCP Server (`fission-mcp`):** Progressive-disclosure reverse-engineering tools and Ghidra handoff for AI-assisted analysis.
-- **Native GUI (`fission-gui`):** `eframe`/`egui` desktop inspector for browsing frames, events, cross-references, assets, and raw chunks without needing Clickteam Fusion installed.
+- **Memory-mapped & lazy (`memmap2`):** Opens multi-gigabyte Clickteam executables (e.g., 2.3 GB Fangames) in milliseconds without decoding image or audio banks upfront.
+- **Zero-global pure Rust core (`fission-core`):** Explicit `ParseContext`, faithful immutable AST, cross-reference index (`XrefIndex`), pure-Rust `.mfx` PE resource ACE extractor (`pelite`), and on-demand RGBA8/PNG + WAV/OGG/MP3 decoders.
+- **Scriptable CLI (`fission`):** Non-interactive inspection, chunk listing/dumping, `PackData` unpacking, event sheet decompilation (text/JSON), cross-reference queries, and asset extraction.
+- **MCP Server (`fission-mcp`):** 19 progressive-disclosure reverse-engineering tools over stdio (`rmcp`), including `extract_packed_binary` to hand off `mmfs2.dll` and `.mfx` DLLs directly to Ghidra MCP.
+- **Native Desktop Inspector (`fission-gui`):** `eframe`/`egui` GUI with refined dark/light/KDE system palettes, drag-and-drop loading, searchable event sheet viewer, lazy sprite previewer with transparency checkerboard, sound/shader/chunk inspectors, and clickable cross-references.
 
 ## Workspace Crates
 
-| Crate | Purpose |
-| --- | --- |
-| `crates/fission-core` | Container readers, crypto/decompression, chunk parser, AST, normalizer, xref engine, asset decoders, `.mfx` ACE resolver |
-| `crates/fission-cli` | Command-line interface (`fission`) |
-| `crates/fission-mcp` | Model Context Protocol server (`fission-mcp`) |
-| `crates/fission-gui` | Native `eframe`/`egui` inspector (`fission-gui`) |
+| Crate | Binary / Library | Purpose |
+| --- | --- | --- |
+| `crates/fission-core` | library | PE overlay / `.dat` / `PackData` / CCN container, RC4-family crypto, zlib/LZ4, AST, event formatter, `.mfx` ACE extractor, `XrefIndex`, lazy asset decoders |
+| `crates/fission-cli` | `fission` | Command-line inspector, decompiler, xref tool, and asset dumper |
+| `crates/fission-mcp` | `fission-mcp` | Model Context Protocol server over stdio |
+| `crates/fission-gui` | `fission-gui` | Native `eframe`/`egui` desktop inspector |
+
+## Quick Start
+
+```bash
+# Build all binaries
+cargo build --release --workspace
+
+# Inspect package metadata (build, 2.5+, frames, packed binaries)
+./target/release/fission info /path/to/game.exe
+
+# List frames, objects, globals, or extensions
+./target/release/fission frames /path/to/game.exe
+./target/release/fission objects /path/to/game.exe --filter counter
+./target/release/fission globals /path/to/game.exe
+./target/release/fission extensions /path/to/game.exe
+
+# Decompile a frame's Event Sheet to readable pseudocode or JSON
+./target/release/fission events /path/to/game.exe --frame 0
+./target/release/fission events /path/to/game.exe --frame 0 --json
+
+# Query cross-references across all frames
+./target/release/fission xrefs /path/to/game.exe --global-value 0 --show-events
+./target/release/fission xrefs /path/to/game.exe --fastloop "ai" --show-events
+
+# Unpack PackData native binaries (mmfs2.dll, *.mfx) for Ghidra
+./target/release/fission unpack /path/to/game.exe -o ./unpacked
+
+# Extract assets (PNG images, WAV/OGG/MP3 sounds, HLSL shaders)
+./target/release/fission dump /path/to/game.exe -o ./dumped
+
+# Launch the native desktop GUI
+./target/release/fission-gui /path/to/game.exe
+```
+
+## MCP Server Configuration
+
+Run `fission-mcp` over stdio in any MCP-compatible client:
+
+```json
+{
+  "mcpServers": {
+    "fission": {
+      "command": "/path/to/fission/target/release/fission-mcp"
+    }
+  }
+}
+```
+
+## Documentation
+
+Clean-room binary format notes live in [`docs/format/`](docs/format/):
+- [`01-container-and-chunks.md`](docs/format/01-container-and-chunks.md)
+- [`02-events-and-assets.md`](docs/format/02-events-and-assets.md)
 
 ## License
 

@@ -350,20 +350,27 @@ pub fn decode_chunk_payload<'a>(
             }
         })?)),
         ChunkEncoding::Encrypted => {
-            let cipher = ctx.cipher.as_ref().ok_or_else(|| FissionError::ChunkError {
-                id: entry.id,
-                message: "encrypted chunk encountered before decryption key was derived".into(),
-            })?;
+            let cipher = ctx
+                .cipher
+                .as_ref()
+                .ok_or_else(|| FissionError::ChunkError {
+                    id: entry.id,
+                    message: "encrypted chunk encountered before decryption key was derived".into(),
+                })?;
             let mut out = raw.to_vec();
             cipher.transform_in_place(&mut out);
             Ok(Cow::Owned(out))
         }
         ChunkEncoding::EncryptedCompressed => {
-            let cipher = ctx.cipher.as_ref().ok_or_else(|| FissionError::ChunkError {
-                id: entry.id,
-                message: "encrypted+compressed chunk encountered before decryption key was derived"
-                    .into(),
-            })?;
+            let cipher = ctx
+                .cipher
+                .as_ref()
+                .ok_or_else(|| FissionError::ChunkError {
+                    id: entry.id,
+                    message:
+                        "encrypted+compressed chunk encountered before decryption key was derived"
+                            .into(),
+                })?;
             let decoded = cipher
                 .decode_mode3(raw, entry.id, ctx.product_build)
                 .map_err(|e| FissionError::ChunkError {

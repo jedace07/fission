@@ -92,11 +92,12 @@ pub fn parse_global_values(data: &[u8], names: &[String]) -> Result<Vec<GlobalVa
             _ if r.remaining() >= 4 => ScalarValue::Int(r.read_i32()?),
             _ => break,
         };
-        let name = names
-            .get(idx)
-            .filter(|s| !s.is_empty())
-            .cloned();
-        values.push(GlobalValue { index: idx, name, value });
+        let name = names.get(idx).filter(|s| !s.is_empty()).cloned();
+        values.push(GlobalValue {
+            index: idx,
+            name,
+            value,
+        });
     }
     Ok(values)
 }
