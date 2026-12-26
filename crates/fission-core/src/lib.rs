@@ -1,8 +1,16 @@
+pub mod ace;
+pub mod ast;
 pub mod chunks;
 pub mod container;
 pub mod crypto;
 pub mod error;
+pub mod format;
+pub mod parse;
+pub mod project;
 pub mod reader;
+pub mod xref;
+
+pub use project::Project;
 
 use std::borrow::Cow;
 use std::path::Path;

@@ -3,10 +3,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use fission_core::Package;
+use fission_core::format::{format_event, format_frame_events};
+use fission_core::xref::XrefTarget;
+use fission_core::{Package, Project};
 
 #[derive(Debug, Parser)]
-#[command(name = "fission", version, about = "Clean-room Clickteam Fusion 2.5 / 2.5+ inspector and decompiler")]
+#[command(
+    name = "fission",
+    version,
+    about = "Clean-room Clickteam Fusion 2.5 / 2.5+ inspector and decompiler"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -38,6 +44,60 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// List frames with dimensions, layers, instances, and event counts
+    Frames {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List objects defined in the project
+    Objects {
+        path: PathBuf,
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Global Values and Global Strings
+    Globals {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List referenced `.mfx` extensions and extracted ACE schema counts
+    Extensions {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decompile a frame's event sheet to readable pseudocode or JSON
+    Events {
+        path: PathBuf,
+        /// Zero-based frame index (omitting dumps all frames)
+        #[arg(short, long)]
+        frame: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query cross-references across all frames
+    Xrefs {
+        path: PathBuf,
+        #[arg(long)]
+        global_value: Option<usize>,
+        #[arg(long)]
+        global_string: Option<usize>,
+        #[arg(long)]
+        object: Option<u16>,
+        #[arg(long)]
+        fastloop: Option<String>,
+        #[arg(long)]
+        string: Option<String>,
+        /// Also print matching event text
+        #[arg(long)]
+        show_events: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -45,6 +105,11 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            if let Some(io_err) = err.downcast_ref::<std::io::Error>()
+                && io_err.kind() == std::io::ErrorKind::BrokenPipe
+            {
+                return ExitCode::SUCCESS;
+            }
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
@@ -90,7 +155,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("Target Filename: {v}");
                 }
                 println!("Packed files:    {}", summary.packed_file_count);
-                println!("Top chunks:      {} ({} encrypted)", summary.top_level_chunk_count, summary.encrypted_chunk_count);
+                println!(
+                    "Top chunks:      {} ({} encrypted)",
+                    summary.top_level_chunk_count, summary.encrypted_chunk_count
+                );
                 println!("Frames:          {}", summary.frame_count);
             }
         }
@@ -103,7 +171,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let pkg = Package::open(&path)?;
             let filter_id = id
                 .as_deref()
-                .map(|s| u16::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16))
+                .map(|s| {
+                    u16::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16)
+                })
                 .transpose()?;
 
             let chunks: Vec<_> = pkg
@@ -123,7 +193,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&chunks)?);
             } else {
-                println!("{:<5} {:<8} {:<22} {:<5} {:<12} {:>12}", "IDX", "ID", "NAME", "FLAG", "OFFSET", "RAW_SIZE");
+                println!(
+                    "{:<5} {:<8} {:<22} {:<5} {:<12} {:>12}",
+                    "IDX", "ID", "NAME", "FLAG", "OFFSET", "RAW_SIZE"
+                );
                 for ch in chunks {
                     println!(
                         "{:<5} {:#06x}   {:<22} {:<5} {:#010x}   {:>12}",
@@ -151,6 +224,233 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 pkg.packed_files().len(),
                 output.display()
             );
+        }
+        Command::Frames { path, json } => {
+            let proj = Project::open(&path)?;
+            if json {
+                let rows: Vec<_> = proj
+                    .frames()
+                    .iter()
+                    .map(|f| {
+                        serde_json::json!({
+                            "index": f.index,
+                            "handle": f.handle,
+                            "name": f.name,
+                            "width": f.width,
+                            "height": f.height,
+                            "layers": f.layers.len(),
+                            "instances": f.instances.len(),
+                            "events": f.events.events.len(),
+                            "qualifiers": f.events.qualifiers.len(),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else {
+                println!(
+                    "{:<4} {:<6} {:<11} {:>6} {:>9} {:>7}  NAME",
+                    "IDX", "HANDLE", "SIZE", "LAYERS", "INSTANCES", "EVENTS"
+                );
+                for f in proj.frames() {
+                    println!(
+                        "{:<4} {:<6} {:>4}x{:<6} {:>6} {:>9} {:>7}  {}",
+                        f.index,
+                        f.handle,
+                        f.width,
+                        f.height,
+                        f.layers.len(),
+                        f.instances.len(),
+                        f.events.events.len(),
+                        f.name
+                    );
+                }
+            }
+        }
+        Command::Objects { path, filter, json } => {
+            let proj = Project::open(&path)?;
+            let needle = filter.as_deref().map(str::to_ascii_lowercase);
+            let objs: Vec<_> = proj
+                .objects()
+                .iter()
+                .filter(|o| {
+                    needle.as_ref().is_none_or(|n| {
+                        o.name.to_ascii_lowercase().contains(n)
+                            || o.type_name.to_ascii_lowercase().contains(n)
+                    })
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&objs)?);
+            } else {
+                println!(
+                    "{:<6} {:<5} {:<24} {:>4} {:>4}  NAME",
+                    "HANDLE", "TYPE", "TYPE_NAME", "VALS", "STRS"
+                );
+                for o in objs {
+                    println!(
+                        "{:<6} {:<5} {:<24} {:>4} {:>4}  {}",
+                        o.handle,
+                        o.object_type,
+                        o.type_name,
+                        o.alterable_values.len(),
+                        o.alterable_strings.len(),
+                        o.name
+                    );
+                }
+            }
+        }
+        Command::Globals { path, json } => {
+            let proj = Project::open(&path)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "global_values": proj.global_values(),
+                        "global_strings": proj.global_strings(),
+                    }))?
+                );
+            } else {
+                println!("=== Global Values ({}) ===", proj.global_values().len());
+                for gv in proj.global_values() {
+                    println!(
+                        "  [{:>3}] {:<28} = {:?}",
+                        gv.index,
+                        gv.name.as_deref().unwrap_or("<unnamed>"),
+                        gv.value
+                    );
+                }
+                println!("\n=== Global Strings ({}) ===", proj.global_strings().len());
+                for gs in proj.global_strings() {
+                    println!(
+                        "  [{:>3}] {:<28} = {:?}",
+                        gs.index,
+                        gs.name.as_deref().unwrap_or("<unnamed>"),
+                        gs.value
+                    );
+                }
+            }
+        }
+        Command::Extensions { path, json } => {
+            let proj = Project::open(&path)?;
+            let schemas = proj.ace_db().extension_schemas();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "extensions": proj.extensions(),
+                        "extracted_schemas": schemas,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{:<6} {:<6} {:<28} {:<10} ACE_EXTRACTED",
+                    "HANDLE", "OTYPE", "NAME", "PACKED"
+                );
+                for ext in proj.extensions() {
+                    let mfx = if ext.name.to_ascii_lowercase().ends_with(".mfx") {
+                        ext.name.clone()
+                    } else {
+                        format!("{}.mfx", ext.name)
+                    };
+                    let packed = proj.package().container().find_packed_file(&mfx).is_some();
+                    let ace_info = schemas.get(&ext.object_type).map_or_else(
+                        || "-".to_string(),
+                        |s| {
+                            format!(
+                                "{} (C:{} A:{} E:{})",
+                                s.source,
+                                s.conditions.len() / 2,
+                                s.actions.len(),
+                                s.expressions.len()
+                            )
+                        },
+                    );
+                    println!(
+                        "{:<6} {:<6} {:<28} {:<10} {}",
+                        ext.handle, ext.object_type, ext.name, packed, ace_info
+                    );
+                }
+            }
+        }
+        Command::Events { path, frame, json } => {
+            let proj = Project::open(&path)?;
+            let indices: Vec<usize> = match frame {
+                Some(idx) => vec![idx],
+                None => (0..proj.frames().len()).collect(),
+            };
+            if json {
+                let selected: Vec<_> = indices
+                    .iter()
+                    .filter_map(|&i| proj.frames().get(i))
+                    .map(|f| {
+                        serde_json::json!({
+                            "frame_index": f.index,
+                            "frame_name": f.name,
+                            "events": f.events.events,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&selected)?);
+            } else {
+                for idx in indices {
+                    if let Some(text) = format_frame_events(&proj, idx) {
+                        println!("{text}");
+                    } else {
+                        return Err(format!("frame index {idx} out of range").into());
+                    }
+                }
+            }
+        }
+        Command::Xrefs {
+            path,
+            global_value,
+            global_string,
+            object,
+            fastloop,
+            string,
+            show_events,
+            json,
+        } => {
+            let proj = Project::open(&path)?;
+            let target = if let Some(i) = global_value {
+                XrefTarget::GlobalValue(i)
+            } else if let Some(i) = global_string {
+                XrefTarget::GlobalString(i)
+            } else if let Some(oi) = object {
+                XrefTarget::Object(oi)
+            } else if let Some(fl) = fastloop {
+                XrefTarget::Fastloop(fl)
+            } else if let Some(s) = string {
+                XrefTarget::StringContains(s)
+            } else {
+                return Err(
+                    "specify one of --global-value, --global-string, --object, --fastloop, or --string"
+                        .into(),
+                );
+            };
+
+            let hits = proj.xrefs().find(&target);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else {
+                println!("Found {} cross-reference(s):", hits.len());
+                for h in &hits {
+                    println!(
+                        "  [Frame {:>2} {:?}] Event #{:<4} ({:?}) {}",
+                        h.frame_index, h.frame_name, h.event_index, h.role, h.detail
+                    );
+                    if show_events
+                        && let Some(ev) = proj
+                            .frames()
+                            .get(h.frame_index)
+                            .and_then(|f| f.events.events.get(h.event_index))
+                    {
+                        for line in format_event(&proj, ev).lines() {
+                            println!("      {line}");
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())

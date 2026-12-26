@@ -1,0 +1,227 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use rayon::prelude::*;
+
+use crate::ace::AceDatabase;
+use crate::ast::{
+    AppHeader, BinaryFileEntry, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
+    ShaderEntry,
+};
+use crate::chunks::chunk_id;
+use crate::error::Result;
+use crate::parse::{app, frames, objects};
+use crate::xref::XrefIndex;
+use crate::{Package, ProjectSummary};
+
+/// Fully parsed Clickteam Fusion project (structure, objects, frames, events, ACE DB, xref index)
+/// with lazy memory-mapped access to raw chunks and asset banks.
+#[derive(Debug)]
+pub struct Project {
+    package: Package,
+    app_header: Option<AppHeader>,
+    global_values: Vec<GlobalValue>,
+    global_strings: Vec<GlobalString>,
+    extensions: Vec<ExtensionInfo>,
+    objects: Vec<ObjectInfo>,
+    object_by_handle: HashMap<u16, usize>,
+    binary_files: Vec<BinaryFileEntry>,
+    shaders: Vec<ShaderEntry>,
+    frames: Vec<Frame>,
+    ace_db: AceDatabase,
+    xrefs: XrefIndex,
+}
+
+impl Project {
+    /// Opens and parses a Clickteam `.exe`, `.dat`, or `.ccn` into a queryable `Project`.
+    /// Asset banks (`ImageBank`, `SoundBank`, `MusicBank`) remain lazy/un-decoded.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let package = Package::open(path)?;
+        let ctx = package.context();
+
+        let app_header = package
+            .read_chunk_by_id(chunk_id::APP_HEADER)?
+            .and_then(|b| app::parse_app_header(&b).ok());
+
+        let value_names = package
+            .read_chunk_by_id(chunk_id::GLOBAL_VALUE_NAMES)?
+            .and_then(|b| app::parse_name_list(&b, ctx).ok())
+            .unwrap_or_default();
+        let string_names = package
+            .read_chunk_by_id(chunk_id::GLOBAL_STRING_NAMES)?
+            .and_then(|b| app::parse_name_list(&b, ctx).ok())
+            .unwrap_or_default();
+
+        let global_values = package
+            .read_chunk_by_id(chunk_id::GLOBAL_VALUES)?
+            .and_then(|b| app::parse_global_values(&b, &value_names).ok())
+            .unwrap_or_default();
+        let global_strings = package
+            .read_chunk_by_id(chunk_id::GLOBAL_STRINGS)?
+            .and_then(|b| app::parse_global_strings(&b, &string_names, ctx).ok())
+            .unwrap_or_default();
+
+        let extensions = package
+            .read_chunk_by_id(chunk_id::EXTENSIONS)?
+            .and_then(|b| app::parse_extensions(&b, ctx).ok())
+            .unwrap_or_default();
+
+        let binary_files = package
+            .read_chunk_by_id(chunk_id::BINARY_FILES)?
+            .and_then(|b| app::parse_binary_files(&b, ctx).ok())
+            .unwrap_or_default();
+
+        let shaders = package
+            .read_chunk_by_id(chunk_id::SHADER_BANK)?
+            .or(package.read_chunk_by_id(chunk_id::DX9_SHADER_BANK)?)
+            .and_then(|b| app::parse_shader_bank(&b).ok())
+            .unwrap_or_default();
+
+        let frame_items = package
+            .read_chunk_by_id(chunk_id::FRAME_ITEMS)?
+            .or(package.read_chunk_by_id(chunk_id::FRAME_ITEMS_2)?);
+        let obj_headers = package.read_chunk_by_id(chunk_id::OBJECT_HEADERS)?;
+        let obj_names = package.read_chunk_by_id(chunk_id::OBJECT_NAMES)?;
+        let obj_shaders = package.read_chunk_by_id(chunk_id::OBJECT_SHADERS)?;
+        let obj_props = package.read_chunk_by_id(chunk_id::OBJECT_PROPERTIES)?;
+        let obj_prop_offsets = package.read_chunk_by_id(chunk_id::OBJECT_PROP_OFFSETS)?;
+
+        let objects = objects::parse_objects(
+            ctx,
+            &extensions,
+            frame_items.as_deref(),
+            obj_headers.as_deref(),
+            obj_names.as_deref(),
+            obj_shaders.as_deref(),
+            obj_props.as_deref(),
+            obj_prop_offsets.as_deref(),
+        )?;
+
+        let object_by_handle: HashMap<u16, usize> = objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.handle, i))
+            .collect();
+
+        // Parse frames in parallel across CPU cores!
+        let frame_entries: Vec<_> = package
+            .chunks()
+            .iter()
+            .filter(|c| c.id == chunk_id::FRAME)
+            .collect();
+
+        let parsed_frames: Result<Vec<Frame>> = frame_entries
+            .par_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let data = package.read_chunk(entry)?;
+                frames::parse_frame(idx, &data, ctx)
+            })
+            .collect();
+        let frames = parsed_frames?;
+
+        let ace_db = AceDatabase::from_container(package.container(), &extensions);
+        let xrefs = XrefIndex::build(&frames);
+
+        Ok(Self {
+            package,
+            app_header,
+            global_values,
+            global_strings,
+            extensions,
+            objects,
+            object_by_handle,
+            binary_files,
+            shaders,
+            frames,
+            ace_db,
+            xrefs,
+        })
+    }
+
+    #[must_use]
+    pub const fn package(&self) -> &Package {
+        &self.package
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> ProjectSummary {
+        self.package.summary()
+    }
+
+    #[must_use]
+    pub const fn app_header(&self) -> Option<&AppHeader> {
+        self.app_header.as_ref()
+    }
+
+    #[must_use]
+    pub fn global_values(&self) -> &[GlobalValue] {
+        &self.global_values
+    }
+
+    #[must_use]
+    pub fn global_strings(&self) -> &[GlobalString] {
+        &self.global_strings
+    }
+
+    #[must_use]
+    pub fn extensions(&self) -> &[ExtensionInfo] {
+        &self.extensions
+    }
+
+    #[must_use]
+    pub fn objects(&self) -> &[ObjectInfo] {
+        &self.objects
+    }
+
+    #[must_use]
+    pub fn object_by_handle(&self, handle: u16) -> Option<&ObjectInfo> {
+        let &idx = self.object_by_handle.get(&handle)?;
+        self.objects.get(idx)
+    }
+
+    #[must_use]
+    pub fn binary_files(&self) -> &[BinaryFileEntry] {
+        &self.binary_files
+    }
+
+    #[must_use]
+    pub fn shaders(&self) -> &[ShaderEntry] {
+        &self.shaders
+    }
+
+    #[must_use]
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
+    #[must_use]
+    pub const fn ace_db(&self) -> &AceDatabase {
+        &self.ace_db
+    }
+
+    #[must_use]
+    pub const fn xrefs(&self) -> &XrefIndex {
+        &self.xrefs
+    }
+
+    #[must_use]
+    pub fn global_value_label(&self, index: usize) -> String {
+        if let Some(gv) = self.global_values.get(index)
+            && let Some(ref name) = gv.name
+        {
+            return format!("GlobalValue({name:?} #{index})");
+        }
+        format!("GlobalValue#{index}")
+    }
+
+    #[must_use]
+    pub fn global_string_label(&self, index: usize) -> String {
+        if let Some(gs) = self.global_strings.get(index)
+            && let Some(ref name) = gs.name
+        {
+            return format!("GlobalString({name:?} #{index})");
+        }
+        format!("GlobalString#{index}")
+    }
+}
