@@ -16,7 +16,7 @@ pub struct Sounds {
 
 impl Sounds {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
+        let project = cx.project;
         super::body(ui, cx, |ui, cx| {
             if project.sound_entries().is_empty() {
                 let detail = "This project has no sound bank.";

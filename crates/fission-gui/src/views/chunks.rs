@@ -21,7 +21,7 @@ pub struct Chunks {
 
 impl Chunks {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
+        let project = cx.project;
         let chunks = project.package().chunks();
         super::list_panel(ui, cx, |ui, cx| {
             widgets::caption(ui, &format!("Chunks ({})", chunks.len()), cx.colors);

@@ -84,7 +84,7 @@ impl Images {
         let target = self.view.to_screen(bounds);
         viewport::paint_checkerboard(&painter, target, cx.colors.dark);
         sprite.paint(&painter, target, Color32::WHITE);
-        viewport::controls(ui, rect, self.view.zoom, cx.colors, cx.input, |_, _| {});
+        viewport::controls(ui, rect, &mut self.view, cx.colors, |_| {});
     }
 }
 

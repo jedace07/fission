@@ -24,7 +24,7 @@ pub struct Frames {
 
 impl Frames {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
+        let project = cx.project;
         super::list_panel(ui, cx, frame_list);
         let Some(frame) = project.frames().get(cx.place.frame) else {
             super::body(ui, cx, |ui, cx| {
@@ -82,7 +82,7 @@ impl Frames {
         let selected = cx.place.event.and_then(|e| frame.events.events.get(e));
         if super::requested(ui, cx, Icon::Copy, &command::COPY, ViewCommand::Copy) {
             if let Some(event) = selected {
-                super::copy(cx, format_event(cx.project.as_ref(), event), "event");
+                super::copy(cx, format_event(cx.project, event), "event");
             } else {
                 let sheet = fission_core::format::format_frame_events(cx.project, frame.index);
                 super::copy(cx, sheet.unwrap_or_default(), "event sheet");
@@ -198,7 +198,7 @@ impl Frames {
 
     /// Everything placed in the frame.
     fn instances(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, frame: &Frame) {
-        let (project, colors) = (cx.project.clone(), cx.colors);
+        let (project, colors) = (cx.project, cx.colors);
         let title = format!("Objects ({})", widgets::count(frame.instances.len()));
         widgets::caption(ui, &title, colors);
         let hint = "Filter objects";
@@ -206,7 +206,7 @@ impl Frames {
 
         let needle = self.object_filter.trim().to_lowercase();
         let shown: Vec<usize> = (0..frame.instances.len())
-            .filter(|i| widgets::matches(instance_name(&project, frame, *i), &needle))
+            .filter(|i| widgets::matches(instance_name(project, frame, *i), &needle))
             .collect();
         let selected = cx
             .place
@@ -242,7 +242,7 @@ impl Frames {
 }
 
 fn frame_list(ui: &mut Ui, cx: &mut Cx<'_>) {
-    let project = cx.project.clone();
+    let project = cx.project;
     widgets::caption(ui, "Frames", cx.colors);
     // On the layout page, the arrow keys move through the objects instead.
     let on_layout = cx.place.tab == FrameTab::Layout && cx.place.instance.is_some();
@@ -277,7 +277,7 @@ fn frame_list(ui: &mut Ui, cx: &mut Cx<'_>) {
 
 /// Details of the selected instance.
 fn selection(ui: &mut Ui, cx: &mut Cx<'_>, frame: &Frame, index: usize, instance: &FrameInstance) {
-    let (project, colors) = (cx.project.clone(), cx.colors);
+    let (project, colors) = (cx.project, cx.colors);
     let object = project.object_by_handle(instance.object_info);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -285,7 +285,7 @@ fn selection(ui: &mut Ui, cx: &mut Cx<'_>, frame: &Frame, index: usize, instance
                 cx.place.instance = None;
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let name = instance_name(&project, frame, index);
+                let name = instance_name(project, frame, index);
                 ui.add(egui::Label::new(RichText::new(name).size(text::TITLE)).truncate());
             });
         });

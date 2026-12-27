@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Ui, Vec2};
 
-use crate::command::{self, Command, ViewCommand, ViewInput};
+use crate::command::{self, ViewCommand, ViewInput};
 use crate::icons::{self, Icon};
 use crate::style::{margin, radius, space, text};
 use crate::theme::Colors;
@@ -36,6 +36,18 @@ impl Viewport {
 
     pub const fn fit(&mut self) {
         self.fitted = true;
+    }
+
+    pub fn actual_size(&mut self) {
+        self.zoom_to(1.0, self.surface.center());
+    }
+
+    pub fn zoom_in(&mut self) {
+        self.zoom_to(self.zoom * ZOOM_STEP, self.surface.center());
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.zoom_to(self.zoom / ZOOM_STEP, self.surface.center());
     }
 
     /// Pans to `rect` unless it is already in view.
@@ -72,13 +84,13 @@ impl Viewport {
             self.fit();
         }
         if input.take(ViewCommand::ActualSize) {
-            self.zoom_to(1.0, self.surface.center());
+            self.actual_size();
         }
         if input.take(ViewCommand::ZoomIn) {
-            self.zoom_to(self.zoom * ZOOM_STEP, self.surface.center());
+            self.zoom_in();
         }
         if input.take(ViewCommand::ZoomOut) {
-            self.zoom_to(self.zoom / ZOOM_STEP, self.surface.center());
+            self.zoom_out();
         }
 
         if response.dragged() {
@@ -115,10 +127,9 @@ impl Viewport {
 pub fn controls(
     ui: &mut Ui,
     surface: Rect,
-    zoom: f32,
+    view: &mut Viewport,
     colors: Colors,
-    input: &mut ViewInput,
-    extra: impl FnOnce(&mut Ui, &mut ViewInput),
+    extra: impl FnOnce(&mut Ui),
 ) {
     let corner = surface.shrink(space::MD);
     let mut overlay = ui.new_child(
@@ -137,33 +148,32 @@ pub fn controls(
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.style_mut().visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                extra(ui, input);
-                queue(ui, Icon::Minus, &command::ZOOM_OUT, input);
+                extra(ui);
+                if icons::button(ui, Icon::Minus, &command::ZOOM_OUT.tooltip(ui.ctx()), false)
+                    .clicked()
+                {
+                    view.zoom_out();
+                }
 
                 // A fixed width keeps the buttons still while the percentage changes.
-                let label = format!("{:.0}%", zoom * 100.0);
+                let label = format!("{:.0}%", view.zoom * 100.0);
                 let button = egui::Button::new(egui::RichText::new(label).size(text::SMALL))
                     .min_size(egui::vec2(54.0, crate::style::size::CONTROL));
                 let tooltip = command::ACTUAL_SIZE.tooltip(ui.ctx());
                 if ui.add(button).on_hover_text(tooltip).clicked() {
-                    input.push(ViewCommand::ActualSize);
+                    view.actual_size();
                 }
 
-                queue(ui, Icon::Plus, &command::ZOOM_IN, input);
-                queue(ui, Icon::Fit, &command::FIT, input);
+                if icons::button(ui, Icon::Plus, &command::ZOOM_IN.tooltip(ui.ctx()), false)
+                    .clicked()
+                {
+                    view.zoom_in();
+                }
+                if icons::button(ui, Icon::Fit, &command::FIT.tooltip(ui.ctx()), false).clicked() {
+                    view.fit();
+                }
             });
         });
-    if input.is_waiting() {
-        ui.ctx().request_repaint();
-    }
-}
-
-fn queue(ui: &mut Ui, icon: Icon, action: &command::Action, input: &mut ViewInput) {
-    if icons::button(ui, icon, &action.tooltip(ui.ctx()), false).clicked()
-        && let Command::View(command) = action.command
-    {
-        input.push(command);
-    }
 }
 
 /// Paints the checkerboard that stands for transparency.

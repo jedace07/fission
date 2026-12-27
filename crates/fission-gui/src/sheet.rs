@@ -7,15 +7,16 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use fission_core::Project;
-use fission_core::ast::{Event, ParameterValue};
-use fission_core::format::{EventRowKind, event_lines, event_rows, format_event};
+use fission_core::ast::{Event, FrameEvents};
+use fission_core::format::{EventRowKind, Names, event_lines, event_rows, format_event};
 
-use crate::command::{Command, ViewCommand};
+use crate::command::{Command, ViewCommand, ViewInput};
 use crate::cx::Cx;
 use crate::icons::{self, Icon};
-use crate::place::QueryKind;
+use crate::place::{Place, QueryKind};
 use crate::style::{radius, size, space, text};
 use crate::theme::{self, Colors};
+use crate::widgets;
 
 const LINE: f32 = 18.0;
 const PADDING: f32 = 7.0;
@@ -41,6 +42,7 @@ struct Line {
 
 enum Content {
     Group(String),
+    Comment(Vec<String>),
     Event {
         /// Shown above the event, where it comes from or why it is listed.
         caption: Option<String>,
@@ -56,8 +58,8 @@ struct Block {
 }
 
 impl Block {
-    fn new(project: &Project, frame: usize, event: usize, caption: Option<String>) -> Self {
-        let formatted = event_lines(project, &project.frames()[frame].events.events[event]);
+    fn new(names: &dyn Names, frame: usize, event: &Event, caption: Option<String>) -> Self {
+        let formatted = event_lines(names, event);
         let conditions = formatted.conditions.into_iter().map(|c| Line {
             kind: if c.is_separator {
                 LineKind::Separator
@@ -72,7 +74,7 @@ impl Block {
         });
         Self {
             frame,
-            event,
+            event: event.index,
             depth: 0,
             content: Content::Event {
                 caption,
@@ -83,16 +85,16 @@ impl Block {
 
     fn matches(&self, needle: &str) -> bool {
         match &self.content {
-            Content::Group(title) => title.to_lowercase().contains(needle),
-            Content::Event { lines, .. } => {
-                lines.iter().any(|l| l.text.to_lowercase().contains(needle))
-            }
+            Content::Group(title) => widgets::matches(title, needle),
+            Content::Comment(lines) => lines.iter().any(|l| widgets::matches(l, needle)),
+            Content::Event { lines, .. } => lines.iter().any(|l| widgets::matches(&l.text, needle)),
         }
     }
 
     fn height(&self) -> f32 {
         match &self.content {
             Content::Group(_) => size::ROW,
+            Content::Comment(lines) => lines.len().max(1) as f32 * LINE + PADDING * 2.0,
             Content::Event { caption, lines } => {
                 let rows = lines.len().max(1) + usize::from(caption.is_some());
                 rows as f32 * LINE + PADDING * 2.0
@@ -125,16 +127,13 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Lists all events of a frame, nested in their groups and parents.
-    pub fn of_frame(project: &Project, frame: usize) -> Self {
-        let Some(source) = project.frames().get(frame) else {
-            return Self::default();
-        };
-        let blocks = event_rows(&source.events)
+    /// Lists all events of a sheet, nested in their groups, comments, and parents.
+    pub fn of_sheet(names: &dyn Names, frame: usize, events: &FrameEvents) -> Self {
+        let blocks = event_rows(events)
             .into_iter()
             .filter_map(|row| {
                 let caption = match row.kind {
-                    EventRowKind::GroupEnd | EventRowKind::Comment(_) => return None,
+                    EventRowKind::GroupEnd => return None,
                     EventRowKind::GroupStart(title) => {
                         return Some(Block {
                             frame,
@@ -143,16 +142,39 @@ impl Sheet {
                             content: Content::Group(title),
                         });
                     }
+                    EventRowKind::Comment(id) => {
+                        let text = names.comment(id)?;
+                        let lines = if text.is_empty() {
+                            vec![String::new()]
+                        } else {
+                            text.lines().map(str::to_owned).collect()
+                        };
+                        return Some(Block {
+                            frame,
+                            event: row.event_index,
+                            depth: row.depth,
+                            content: Content::Comment(lines),
+                        });
+                    }
                     EventRowKind::Event => None,
                     EventRowKind::AfterChildren => Some("After the child events".into()),
                 };
+                let event = events.events.get(row.event_index)?;
                 Some(Block {
                     depth: row.depth,
-                    ..Block::new(project, frame, row.event_index, caption)
+                    ..Block::new(names, frame, event, caption)
                 })
             })
             .collect();
         Self::with_blocks(blocks)
+    }
+
+    /// Lists all events of a frame, nested in their groups and parents.
+    pub fn of_frame(project: &Project, frame: usize) -> Self {
+        let Some(source) = project.frames().get(frame) else {
+            return Self::default();
+        };
+        Self::of_sheet(project, frame, &source.events)
     }
 
     /// Lists single events, each with a caption.
@@ -162,7 +184,10 @@ impl Sheet {
     ) -> Self {
         let blocks = events
             .into_iter()
-            .map(|(frame, event, caption)| Block::new(project, frame, event, Some(caption)))
+            .filter_map(|(frame, event, caption)| {
+                let ev = project.frames().get(frame)?.events.events.get(event)?;
+                Some(Block::new(project, frame, ev, Some(caption)))
+            })
             .collect();
         Self::with_blocks(blocks)
     }
@@ -193,7 +218,7 @@ impl Sheet {
         std::mem::replace(&mut self.filter_cleared, false)
     }
 
-    /// Number of listed events that aren't groups.
+    /// Number of listed events that aren't groups or comments.
     pub fn event_count(&self) -> usize {
         self.placed
             .iter()
@@ -218,9 +243,16 @@ impl Sheet {
             if self.collapsed.contains(&index) {
                 skipping = Some(block.depth);
             }
-            if let Content::Event { lines, .. } = &block.content {
-                let longest = lines.iter().map(|l| l.text.chars().count()).max();
-                width = width.max(longest.unwrap_or(0) + block.depth * 3);
+            match &block.content {
+                Content::Event { lines, .. } => {
+                    let longest = lines.iter().map(|l| l.text.chars().count()).max();
+                    width = width.max(longest.unwrap_or(0) + block.depth * 3);
+                }
+                Content::Comment(lines) => {
+                    let longest = lines.iter().map(|l| l.chars().count() + 3).max();
+                    width = width.max(longest.unwrap_or(0) + block.depth * 3);
+                }
+                Content::Group(_) => {}
             }
             let height = block.height();
             self.placed.push(Placed {
@@ -287,7 +319,22 @@ impl Sheet {
         cx: &mut Cx<'_>,
         selected: Option<(usize, usize)>,
     ) -> Option<(usize, usize)> {
-        let mut chosen = self.step(cx, selected);
+        let (project, colors, place) = (cx.project, cx.colors, &*cx.place);
+        self.show_with(ui, colors, cx.input, selected, |ui, key| {
+            event_menu(ui, project, place, cx.commands, key);
+        })
+    }
+
+    /// Shows the sheet without requiring a compiled [`Project`], invoking `context_menu` on right-click.
+    pub fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        colors: Colors,
+        input: &mut ViewInput,
+        selected: Option<(usize, usize)>,
+        mut context_menu: impl FnMut(&mut Ui, (usize, usize)),
+    ) -> Option<(usize, usize)> {
+        let mut chosen = self.step(input, selected);
         let current = chosen.or(selected);
         let reveal = current
             .filter(|_| current != self.revealed)
@@ -328,11 +375,11 @@ impl Sheet {
                     let block = &self.blocks[placed.block];
                     let rect = place(placed);
                     let id = ui.scope_id().with(("event", placed.block));
-                    let response = ui.interact(rect, id, Sense::click());
                     match &block.content {
                         Content::Group(title) => {
+                            let response = ui.interact(rect, id, Sense::click());
                             let open = !self.collapsed.contains(&placed.block);
-                            paint_group(ui, rect, title, open, response.hovered(), cx.colors);
+                            paint_group(ui, rect, title, open, response.hovered(), colors);
                             response.widget_info(|| {
                                 WidgetInfo::labeled(egui::Role::Button, true, title)
                             });
@@ -340,18 +387,19 @@ impl Sheet {
                                 toggled = Some(placed.block);
                             }
                         }
+                        Content::Comment(lines) => {
+                            let response = ui.interact(rect, id, Sense::hover());
+                            paint_comment(ui, rect, lines, colors);
+                            response.widget_info(|| {
+                                WidgetInfo::labeled(egui::Role::Label, true, lines.join("\n"))
+                            });
+                        }
                         Content::Event { caption, lines } => {
+                            let response = ui.interact(rect, id, Sense::click());
                             let key = (block.frame, block.event);
                             let active = current == Some(key);
-                            paint_card(ui, rect, active, response.hovered(), cx.colors);
-                            paint_event(
-                                ui,
-                                rect,
-                                block.event,
-                                caption.as_deref(),
-                                lines,
-                                cx.colors,
-                            );
+                            paint_card(ui, rect, active, response.hovered(), colors);
+                            paint_event(ui, rect, block.event, caption.as_deref(), lines, colors);
                             response.widget_info(|| {
                                 let label = format!("Event {}", block.event);
                                 WidgetInfo::selected(egui::Role::ListItem, true, active, label)
@@ -359,7 +407,7 @@ impl Sheet {
                             if response.clicked() || response.secondary_clicked() {
                                 chosen = Some(key);
                             }
-                            response.context_menu(|ui| event_menu(ui, cx, key));
+                            response.context_menu(|ui| context_menu(ui, key));
                         }
                     }
                 }
@@ -379,31 +427,55 @@ impl Sheet {
     }
 
     /// Moves the selection with the arrow keys.
-    fn step(&self, cx: &mut Cx<'_>, selected: Option<(usize, usize)>) -> Option<(usize, usize)> {
-        let next = cx.input.take(ViewCommand::Next);
-        if !next && !cx.input.take(ViewCommand::Previous) {
+    fn step(
+        &self,
+        input: &mut ViewInput,
+        selected: Option<(usize, usize)>,
+    ) -> Option<(usize, usize)> {
+        let next = input.take(ViewCommand::Next);
+        if !next && !input.take(ViewCommand::Previous) {
             return None;
         }
-        let events: Vec<(usize, usize)> = self
+        self.step_event(selected, next)
+    }
+
+    fn step_event(&self, selected: Option<(usize, usize)>, next: bool) -> Option<(usize, usize)> {
+        let mut events = self
             .placed
             .iter()
             .filter(|p| matches!(self.blocks[p.block].content, Content::Event { .. }))
-            .map(|p| self.key(p.block))
-            .collect();
-        let current = events.iter().position(|e| Some(*e) == selected);
-        let target = match (current, next) {
-            (None, _) => 0,
-            (Some(i), true) => (i + 1).min(events.len().saturating_sub(1)),
-            (Some(i), false) => i.saturating_sub(1),
+            .map(|p| self.key(p.block));
+        let Some(selected) = selected else {
+            return events.next();
         };
-        events.get(target).copied()
+        let mut first = None;
+        let mut prev = None;
+        while let Some(key) = events.next() {
+            if first.is_none() {
+                first = Some(key);
+            }
+            if key == selected {
+                return if next {
+                    events.next().or(Some(key))
+                } else {
+                    prev.or(Some(key))
+                };
+            }
+            prev = Some(key);
+        }
+        first
     }
 }
 
-fn event_menu(ui: &mut Ui, cx: &mut Cx<'_>, (frame, index): (usize, usize)) {
+fn event_menu(
+    ui: &mut Ui,
+    project: &Project,
+    place: &Place,
+    commands: &mut Vec<Command>,
+    (frame, index): (usize, usize),
+) {
     /// Longer menus would run off the screen.
     const MAX_OBJECTS: usize = 12;
-    let project = cx.project.clone();
     let Some(event) = project
         .frames()
         .get(frame)
@@ -412,68 +484,37 @@ fn event_menu(ui: &mut Ui, cx: &mut Cx<'_>, (frame, index): (usize, usize)) {
         return;
     };
     if ui.button("Copy event").clicked() {
-        cx.commands.push(Command::Copy {
-            text: format_event(project.as_ref(), event),
+        commands.push(Command::Copy {
+            text: format_event(project, event),
             what: "event",
         });
         ui.close();
     }
-    let objects = objects_in(event);
+    let objects: Vec<_> = event
+        .object_handles()
+        .into_iter()
+        .filter_map(|handle| project.object_by_handle(handle))
+        .take(MAX_OBJECTS)
+        .collect();
     if objects.is_empty() {
         return;
     }
     ui.separator();
-    for handle in objects.into_iter().take(MAX_OBJECTS) {
-        let Some(object) = project.object_by_handle(handle) else {
-            continue;
-        };
+    for object in objects {
+        let handle = object.handle;
         ui.menu_button(&object.name, |ui| {
             if ui.button("Open object").clicked() {
-                cx.go(cx.place.with_object(handle));
+                commands.push(Command::Go(place.with_object(handle)));
                 ui.close();
             }
             if ui.button("Find references").clicked() {
-                cx.go(cx.place.with_query(QueryKind::Object, handle.to_string()));
+                commands.push(Command::Go(
+                    place.with_query(QueryKind::Object, handle.to_string()),
+                ));
                 ui.close();
             }
         });
     }
-}
-
-/// Handles of the objects an event mentions, in order of appearance.
-fn objects_in(event: &Event) -> Vec<u16> {
-    let conditions = event
-        .conditions
-        .iter()
-        .map(|c| (c.object_type, c.object_info, &c.parameters));
-    let actions = event
-        .actions
-        .iter()
-        .map(|a| (a.object_type, a.object_info, &a.parameters));
-
-    let mut found = Vec::new();
-    for (object_type, object_info, parameters) in conditions.chain(actions) {
-        if object_type >= 2 {
-            found.push(object_info);
-        }
-        for parameter in parameters {
-            match &parameter.value {
-                ParameterValue::Object { object_info, .. }
-                | ParameterValue::Create { object_info, .. }
-                | ParameterValue::Shoot { object_info, .. } => found.push(*object_info),
-                ParameterValue::Expressions { tokens, .. } => found.extend(
-                    tokens
-                        .iter()
-                        .filter(|t| t.object_type >= 2)
-                        .map(|t| t.object_info),
-                ),
-                _ => {}
-            }
-        }
-    }
-    let mut seen = HashSet::new();
-    found.retain(|h| seen.insert(*h));
-    found
 }
 
 fn paint_group(ui: &Ui, rect: Rect, title: &str, open: bool, hovered: bool, colors: Colors) {
@@ -497,6 +538,36 @@ fn paint_group(ui: &Ui, rect: Rect, title: &str, open: bool, hovered: bool, colo
         FontId::proportional(text::LABEL),
         colors.literal,
     );
+}
+
+fn paint_comment(ui: &Ui, rect: Rect, lines: &[String], colors: Colors) {
+    let painter = ui.painter();
+    let fill = theme::mix(colors.canvas, colors.panel, 0.45);
+    let stroke = Stroke::new(1.0, colors.border.gamma_multiply(0.5));
+    painter.rect(rect, radius::CONTROL, fill, stroke, StrokeKind::Inside);
+
+    let mut y = rect.top() + PADDING;
+    let left = rect.left() + PADDING + space::SM;
+    let format = TextFormat {
+        font_id: FontId::proportional(text::LABEL),
+        color: colors.muted,
+        italics: true,
+        ..Default::default()
+    };
+    for line in lines {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let text = if line.is_empty() {
+            "//".to_owned()
+        } else {
+            format!("// {line}")
+        };
+        job.append(&text, 0.0, format.clone());
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let top = y + (LINE - galley.size().y) / 2.0;
+        painter.galley(pos2(left, top), galley, colors.muted);
+        y += LINE;
+    }
 }
 
 fn paint_card(ui: &Ui, rect: Rect, active: bool, hovered: bool, colors: Colors) {
@@ -568,18 +639,19 @@ fn paint_event(
     }
 }
 
-/// Colors text literals and numbers.
+/// Colors text literals and numbers without intermediate allocations.
 fn highlight(line: &str, colors: Colors) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    for (token, kind) in tokens(line) {
+    let plain = theme::mix(colors.muted, colors.text, 0.8);
+    for_each_token(line, |token, kind| {
         let color = match kind {
-            Token::Plain => theme::mix(colors.muted, colors.text, 0.8),
+            Token::Plain => plain,
             Token::Literal => colors.literal,
             Token::Number => colors.number,
         };
         job.append(token, 0.0, format_with(color));
-    }
+    });
     job
 }
 
@@ -594,10 +666,9 @@ enum Token {
     Number,
 }
 
-/// Splits a line into runs of literals, numbers, and everything else.
-fn tokens(line: &str) -> Vec<(&str, Token)> {
+/// Visits runs of literals, numbers, and plain text in `line` with zero allocations.
+fn for_each_token<'a>(line: &'a str, mut visit: impl FnMut(&'a str, Token)) {
     let bytes = line.as_bytes();
-    let mut out = Vec::new();
     let (mut start, mut at) = (0, 0);
     while at < bytes.len() {
         let in_word = at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
@@ -616,15 +687,14 @@ fn tokens(line: &str) -> Vec<(&str, Token)> {
             }
         };
         if start < at {
-            out.push((&line[start..at], Token::Plain));
+            visit(&line[start..at], Token::Plain);
         }
-        out.push((&line[at..end], kind));
+        visit(&line[at..end], kind);
         (start, at) = (end, end);
     }
     if start < line.len() {
-        out.push((&line[start..], Token::Plain));
+        visit(&line[start..], Token::Plain);
     }
-    out
 }
 
 /// Position after the quote that closes the literal starting at `start`.
@@ -642,7 +712,7 @@ fn literal_end(bytes: &[u8], start: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Content, Line, LineKind, Sheet, Token, tokens};
+    use super::{Block, Content, Line, LineKind, Sheet, Token, for_each_token};
 
     fn group(event: usize, depth: usize, title: &str) -> Block {
         Block {
@@ -706,9 +776,26 @@ mod tests {
     }
 
     #[test]
+    fn stepping_skips_groups_and_clamps_to_ends() {
+        let sheet = sample();
+        assert_eq!(sheet.step_event(None, true), Some((0, 0)));
+        assert_eq!(sheet.step_event(Some((0, 0)), false), Some((0, 0)));
+        assert_eq!(sheet.step_event(Some((0, 0)), true), Some((0, 2)));
+        assert_eq!(sheet.step_event(Some((0, 2)), true), Some((0, 4)));
+        assert_eq!(sheet.step_event(Some((0, 4)), false), Some((0, 2)));
+        assert_eq!(sheet.step_event(Some((0, 7)), true), Some((0, 7)));
+        assert_eq!(sheet.step_event(Some((0, 99)), true), Some((0, 0)));
+    }
+
+    #[test]
     fn splits_literals_and_numbers() {
+        let collect = |line| {
+            let mut out = Vec::new();
+            for_each_token(line, |token, kind| out.push((token, kind)));
+            out
+        };
         assert_eq!(
-            tokens(r#"X1 = "a \" 2" + 3.5"#),
+            collect(r#"X1 = "a \" 2" + 3.5"#),
             [
                 ("X1 = ", Token::Plain),
                 (r#""a \" 2""#, Token::Literal),
@@ -716,6 +803,6 @@ mod tests {
                 ("3.5", Token::Number),
             ]
         );
-        assert_eq!(tokens("\"é\\"), [("\"é\\", Token::Literal)]);
+        assert_eq!(collect("\"é\\"), [("\"é\\", Token::Literal)]);
     }
 }

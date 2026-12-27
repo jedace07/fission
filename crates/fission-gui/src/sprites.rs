@@ -1,8 +1,7 @@
 //! Plays the animations of an Active object.
 
 use eframe::egui::{
-    self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
-    vec2,
+    self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, vec2,
 };
 use fission_core::ast::{Animation, AnimationDirection};
 use fission_core::format::animation_name;
@@ -186,9 +185,17 @@ impl SpriteViewer {
         // Images are drawn around their hotspot, and the view fits all of them at once.
         let mut bounds = Rect::NOTHING;
         for handle in &animation.frames {
-            if let Some(sprite) = sprite_index(cx, *handle).and_then(|i| cx.images.get(i)) {
+            let Some(index) = sprite_index(cx, *handle) else {
+                continue;
+            };
+            if let Some(sprite) = cx.images.peek(index) {
                 let min = Pos2::ZERO - sprite.hotspot;
                 bounds = bounds.union(Rect::from_min_size(min, sprite.size));
+            } else if let Some(entry) = cx.project.image_entries().get(index)
+                && let (Some(w), Some(h)) = (entry.width, entry.height)
+            {
+                let size = vec2(f32::from(w), f32::from(h));
+                bounds = bounds.union(Rect::from_min_size(Pos2::ZERO, size));
             }
         }
         let bounds = if bounds.is_positive() {
@@ -218,7 +225,7 @@ impl SpriteViewer {
         }
 
         let show_origin = &mut self.show_origin;
-        viewport::controls(ui, rect, self.view.zoom, cx.colors, cx.input, |ui, _| {
+        viewport::controls(ui, rect, &mut self.view, cx.colors, |ui| {
             if icons::button(ui, Icon::Origin, "Show the hotspot", *show_origin).clicked() {
                 *show_origin = !*show_origin;
             }
@@ -230,15 +237,25 @@ impl SpriteViewer {
         let sequence = &animations[self.sequence];
         let animation = &sequence.directions[self.direction];
         let (mut picked_sequence, mut picked_direction) = (self.sequence, self.direction);
+        let count = animation.frames.len();
         ui.horizontal(|ui| {
-            command::STEP_BACK.button(ui, Icon::StepBack, cx.commands);
+            let back = command::STEP_BACK.tooltip(ui.ctx());
+            if icons::button(ui, Icon::StepBack, &back, false).clicked() {
+                self.playhead.step(false, count);
+            }
             let icon = if self.playhead.playing {
                 Icon::Pause
             } else {
                 Icon::Play
             };
-            command::PLAY.button(ui, icon, cx.commands);
-            command::STEP_FORWARD.button(ui, Icon::StepForward, cx.commands);
+            let play = command::PLAY.tooltip(ui.ctx());
+            if icons::button(ui, icon, &play, false).clicked() {
+                self.playhead.toggle(animation);
+            }
+            let forward = command::STEP_FORWARD.tooltip(ui.ctx());
+            if icons::button(ui, Icon::StepForward, &forward, false).clicked() {
+                self.playhead.step(true, count);
+            }
             ui.add_space(space::SM);
 
             egui::ComboBox::from_id_salt("sequence")
@@ -420,8 +437,7 @@ fn direction_dial(
 /// Unit vector of a direction. Zero points right, and the rest go counterclockwise.
 fn angle(direction: u8) -> Vec2 {
     let turn = f32::from(direction % DIRECTIONS) / f32::from(DIRECTIONS);
-    let unit = Vec2::angled(-turn * std::f32::consts::TAU);
-    pos2(unit.x, unit.y).to_vec2()
+    Vec2::angled(-turn * std::f32::consts::TAU)
 }
 
 #[cfg(test)]

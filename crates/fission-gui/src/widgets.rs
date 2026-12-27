@@ -166,7 +166,17 @@ pub fn filter_field(
 
 /// Whether `text` contains `needle`, which must already be lowercase.
 pub fn matches(text: &str, needle: &str) -> bool {
-    needle.is_empty() || text.to_lowercase().contains(needle)
+    if needle.is_empty() {
+        return true;
+    }
+    if text.is_ascii() && needle.is_ascii() {
+        let pat = needle.as_bytes();
+        return text
+            .as_bytes()
+            .windows(pat.len())
+            .any(|w| w.eq_ignore_ascii_case(pat));
+    }
+    text.to_lowercase().contains(needle)
 }
 
 /// One line of a [`list`].
@@ -235,7 +245,6 @@ pub fn list<'a>(
     let memory = ui.make_persistent_id((id, "revealed"));
     let revealed = ui.data(|d| d.get_temp::<Option<usize>>(memory));
     let reveal = current.filter(|_| revealed != Some(current));
-    ui.data_mut(|d| d.insert_temp(memory, current));
 
     let stride = size::ROW + 2.0;
     egui::ScrollArea::vertical()
@@ -271,6 +280,7 @@ pub fn list<'a>(
                 }
             }
         });
+    ui.data_mut(|d| d.insert_temp(memory, outcome.selected.or(selected)));
     outcome
 }
 
@@ -418,7 +428,7 @@ pub fn count(value: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{count, counted, file_size};
+    use super::{count, counted, file_size, matches};
 
     #[test]
     fn formats_numbers() {
@@ -430,5 +440,14 @@ mod tests {
         assert_eq!(counted(1200, "event"), "1,200 events");
         assert_eq!(file_size(512), "512 B");
         assert_eq!(file_size(1_572_864), "1.5 MB");
+    }
+
+    #[test]
+    fn matches_case_insensitively() {
+        assert!(matches("PlayerSprite", ""));
+        assert!(matches("PlayerSprite", "sprite"));
+        assert!(!matches("Hi", "longer"));
+        assert!(matches("CaféMenu", "café"));
+        assert!(!matches("Player", "enemy"));
     }
 }

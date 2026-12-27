@@ -50,7 +50,7 @@ impl Settings {
     }
 }
 
-/// An open project and everything the interface keeps about it.
+/// An open compiled game and everything the interface keeps about it.
 struct Document {
     project: Arc<Project>,
     /// Name shown in the toolbar.
@@ -83,20 +83,45 @@ impl Document {
     }
 }
 
+enum Workspace {
+    Empty,
+    Compiled(Box<Document>),
+    Source(Box<crate::mfa::Reader>),
+}
+
+impl Workspace {
+    fn document(&self) -> Option<&Document> {
+        match self {
+            Self::Compiled(doc) => Some(doc),
+            Self::Empty | Self::Source(_) => None,
+        }
+    }
+
+    fn document_mut(&mut self) -> Option<&mut Document> {
+        match self {
+            Self::Compiled(doc) => Some(doc),
+            Self::Empty | Self::Source(_) => None,
+        }
+    }
+}
+
+enum Modal {
+    None,
+    Shortcuts,
+    BuildReport(String),
+}
+
 pub struct App {
     settings: Settings,
     colors: Colors,
-    source: Option<crate::mfa::Reader>,
-    document: Option<Document>,
-    /// File being opened.
-    opening: Option<PathBuf>,
+    workspace: Workspace,
+    /// Request ID and path of the file currently being opened.
+    opening: Option<(u64, PathBuf)>,
     jobs: Jobs,
     player: Player,
     notices: Notices,
     building: bool,
-    build_report: Option<String>,
-    shortcuts_open: bool,
-    input: ViewInput,
+    modal: Modal,
 }
 
 impl App {
@@ -106,7 +131,7 @@ impl App {
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
         let ctx = &cc.egui_ctx;
-        let colors = theme::resolve(settings.theme);
+        let colors = theme::resolve(ctx, settings.theme);
         theme::apply(ctx, colors);
 
         let mut app = Self {
@@ -114,14 +139,11 @@ impl App {
             jobs: Jobs::new(ctx),
             settings,
             colors,
-            source: None,
-            document: None,
+            workspace: Workspace::Empty,
             opening: None,
             notices: Notices::default(),
             building: false,
-            build_report: None,
-            shortcuts_open: false,
-            input: ViewInput::default(),
+            modal: Modal::None,
         };
         if let Some(path) = path {
             app.open(path);
@@ -130,8 +152,8 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
-        self.jobs.open(path.clone());
-        self.opening = Some(path);
+        let id = self.jobs.open(path.clone());
+        self.opening = Some((id, path));
     }
 
     /// Takes in the results of background work.
@@ -139,55 +161,82 @@ impl App {
         while let Some(outcome) = self.jobs.poll() {
             match outcome {
                 Outcome::Chosen(path) => self.open(path),
-                Outcome::Source(path, source) => {
-                    if self.opening.as_ref() != Some(&path) {
+                Outcome::Source {
+                    id,
+                    source,
+                    path,
+                    took,
+                } => {
+                    if self
+                        .opening
+                        .as_ref()
+                        .is_none_or(|(open_id, _)| *open_id != id)
+                    {
                         continue;
                     }
                     self.opening = None;
                     self.player.close();
+                    self.modal = Modal::None;
                     self.settings.remember(&path);
+                    let reader = crate::mfa::Reader::new(*source, &path, took);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
                         "{} — Fission",
-                        source.name
+                        reader.title()
                     )));
-                    self.document = None;
-                    self.source = Some(crate::mfa::Reader::new(*source));
+                    self.workspace = Workspace::Source(Box::new(reader));
                 }
                 Outcome::Opened {
+                    id,
                     project,
                     path,
                     took,
                 } => {
                     // Skip a file that was replaced by another one before it finished.
-                    if self.opening.as_ref() != Some(&path) {
+                    if self
+                        .opening
+                        .as_ref()
+                        .is_none_or(|(open_id, _)| *open_id != id)
+                    {
                         continue;
                     }
                     self.opening = None;
                     self.player.close();
+                    self.modal = Modal::None;
                     self.settings.remember(&path);
                     let document = Document::new(ctx, *project, &path, took);
                     let title = format!("{} — Fission", document.title);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
-                    self.source = None;
-                    self.document = Some(document);
+                    self.workspace = Workspace::Compiled(Box::new(document));
                 }
                 Outcome::Built(result) => {
                     self.building = false;
-                    self.build_report = match result {
-                        Ok(Some((path, notes))) => Some(format!(
-                            "Saved {}\n\n• {}.",
-                            path.display(),
-                            notes.join(".\n• ")
-                        )),
-                        Ok(None) => None,
-                        Err(e) => Some(format!("Couldn't save the project. {e}")),
-                    };
+                    match result {
+                        Ok(Some((path, notes))) if notes.is_empty() => {
+                            self.modal = Modal::BuildReport(format!("Saved {}", path.display()));
+                        }
+                        Ok(Some((path, notes))) => {
+                            self.modal = Modal::BuildReport(format!(
+                                "Saved {}\n\n• {}.",
+                                path.display(),
+                                notes.join(".\n• ")
+                            ));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            self.modal =
+                                Modal::BuildReport(format!("Couldn't save the project. {e}"));
+                        }
+                    }
                 }
                 Outcome::Saved(path) => {
                     self.notices.info(format!("Saved {}", jobs::name(&path)));
                 }
-                Outcome::OpenFailed(path, error) => {
-                    if self.opening.as_ref() == Some(&path) {
+                Outcome::OpenFailed { id, path, error } => {
+                    if self
+                        .opening
+                        .as_ref()
+                        .is_some_and(|(open_id, _)| *open_id == id)
+                    {
                         self.opening = None;
                         self.notices
                             .error(format!("Couldn't open {}: {error}", jobs::name(&path)));
@@ -199,7 +248,7 @@ impl App {
         if let Some(error) = self.player.poll() {
             self.notices.error(error);
         }
-        if let Some(document) = &mut self.document {
+        if let Some(document) = self.workspace.document_mut() {
             document.images.poll();
         }
     }
@@ -208,7 +257,7 @@ impl App {
         match command {
             Command::SaveProject => {
                 if !self.building
-                    && let Some(doc) = &self.document
+                    && let Some(doc) = self.workspace.document()
                 {
                     self.building = true;
                     self.jobs.save_project(Arc::clone(&doc.project));
@@ -216,10 +265,14 @@ impl App {
             }
             Command::ChooseFile => self.jobs.choose_file(),
             Command::Open(path) => self.open(path),
-            Command::ToggleShortcuts => self.shortcuts_open = !self.shortcuts_open,
+            Command::ToggleShortcuts => {
+                self.modal = match self.modal {
+                    Modal::Shortcuts => Modal::None,
+                    Modal::None | Modal::BuildReport(_) => Modal::Shortcuts,
+                };
+            }
             Command::TogglePlayback => self.player.toggle(),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Command::View(command) => self.input.push(command),
             Command::Copy { text, what } => {
                 ctx.copy_text(text);
                 self.notices.info(format!("Copied {what}"));
@@ -235,7 +288,7 @@ impl App {
     }
 
     fn run_on_document(&mut self, command: Command) {
-        let Some(document) = &mut self.document else {
+        let Some(document) = self.workspace.document_mut() else {
             return;
         };
         let history = &mut document.history;
@@ -265,7 +318,7 @@ impl App {
                     command::SHORTCUTS.button(ui, Icon::Keyboard, commands);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         command::OPEN.button(ui, Icon::Open, commands);
-                        let history = self.document.as_ref().map(|d| &d.history);
+                        let history = self.workspace.document().map(|d| &d.history);
                         ui.add_enabled_ui(history.is_some_and(History::can_go_back), |ui| {
                             command::BACK.button(ui, Icon::Back, commands);
                         });
@@ -273,16 +326,24 @@ impl App {
                             command::FORWARD.button(ui, Icon::Forward, commands);
                         });
                         ui.add_space(space::SM);
-                        let Some(document) = &self.document else {
-                            return;
-                        };
-                        let title = RichText::new(&document.title).size(text::TITLE);
-                        ui.add(egui::Label::new(title).truncate());
-                        let summary = document.project.summary();
-                        let edition = if summary.plus { "2.5+" } else { "2.5" };
-                        let build = summary.ccn_header.product_build;
-                        widgets::accent_badge(ui, &format!("Fusion {edition}"), colors);
-                        widgets::badge(ui, &format!("build {build}"), colors);
+                        match &self.workspace {
+                            Workspace::Empty => {}
+                            Workspace::Compiled(document) => {
+                                let title = RichText::new(&document.title).size(text::TITLE);
+                                ui.add(egui::Label::new(title).truncate());
+                                let summary = document.project.summary();
+                                let edition = if summary.plus { "2.5+" } else { "2.5" };
+                                let build = summary.ccn_header.product_build;
+                                widgets::accent_badge(ui, &format!("Fusion {edition}"), colors);
+                                widgets::badge(ui, &format!("build {build}"), colors);
+                            }
+                            Workspace::Source(reader) => {
+                                let title = RichText::new(reader.title()).size(text::TITLE);
+                                ui.add(egui::Label::new(title).truncate());
+                                widgets::accent_badge(ui, "Fusion project", colors);
+                                widgets::badge(ui, &format!("build {}", reader.build()), colors);
+                            }
+                        }
                     });
                 });
             });
@@ -295,7 +356,7 @@ impl App {
                 let selected = self.settings.theme == kind;
                 if ui.selectable_label(selected, kind.label()).clicked() {
                     self.settings.theme = kind;
-                    self.colors = theme::resolve(kind);
+                    self.colors = theme::resolve(ui.ctx(), kind);
                     theme::apply(ui.ctx(), self.colors);
                 }
             }
@@ -310,11 +371,12 @@ impl App {
     }
 
     fn status_bar(&self, ui: &mut Ui) {
-        let status = match (&self.opening, &self.document) {
-            (Some(path), _) => format!("Opening {}…", jobs::name(path)),
+        let status = match (&self.opening, &self.workspace) {
+            (Some((_, path)), _) => format!("Opening {}…", jobs::name(path)),
             (None, _) if self.building => "Saving project…".to_owned(),
-            (None, Some(document)) => document.status.clone(),
-            (None, None) => return,
+            (None, Workspace::Compiled(document)) => document.status.clone(),
+            (None, Workspace::Source(reader)) => reader.status().to_owned(),
+            (None, Workspace::Empty) => return,
         };
         egui::Panel::bottom("status_bar")
             .exact_size(size::STATUS_BAR)
@@ -333,7 +395,7 @@ impl App {
     }
 
     fn navigation(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
-        let Some(document) = &self.document else {
+        let Some(document) = self.workspace.document() else {
             return;
         };
         let current = document.history.current.section;
@@ -365,30 +427,33 @@ impl App {
             });
     }
 
-    fn content(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
-        if let Some(source) = &mut self.source {
-            source.show(ui);
-            return;
+    fn content(&mut self, ui: &mut Ui, input: &mut ViewInput, commands: &mut Vec<Command>) {
+        let colors = self.colors;
+        match &mut self.workspace {
+            Workspace::Empty => {
+                let frame = egui::Frame::new().fill(colors.canvas);
+                egui::CentralPanel::default()
+                    .frame(frame)
+                    .show(ui, |ui| self.welcome(ui, commands));
+            }
+            Workspace::Source(reader) => {
+                reader.show(ui, colors, input, commands);
+            }
+            Workspace::Compiled(document) => {
+                let mut cx = Cx {
+                    building: self.building,
+                    project: &document.project,
+                    usage: &document.usage,
+                    images: &mut document.images,
+                    place: &mut document.history.current,
+                    player: &self.player,
+                    colors,
+                    input,
+                    commands,
+                };
+                document.views.show(ui, &mut cx);
+            }
         }
-        let Some(document) = &mut self.document else {
-            let frame = egui::Frame::new().fill(self.colors.canvas);
-            egui::CentralPanel::default()
-                .frame(frame)
-                .show(ui, |ui| self.welcome(ui, commands));
-            return;
-        };
-        let mut cx = Cx {
-            building: self.building,
-            project: &document.project,
-            usage: &document.usage,
-            images: &mut document.images,
-            place: &mut document.history.current,
-            player: &self.player,
-            colors: self.colors,
-            input: &mut self.input,
-            commands,
-        };
-        document.views.show(ui, &mut cx);
     }
 
     fn welcome(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
@@ -440,38 +505,68 @@ impl App {
         });
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.shortcuts_open {
-            return;
-        }
+    fn show_modal(&mut self, ctx: &egui::Context, commands: &mut Vec<Command>) {
         let colors = self.colors;
-        let modal = egui::Modal::new(egui::Id::unique("shortcuts"));
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(margin::DIALOG);
-        let modal = modal.frame(frame).show(ctx, |ui| {
-            ui.set_width(660.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Keyboard shortcuts").size(text::TITLE));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    icons::small_button(ui, Icon::Close, "Close").clicked()
-                })
-                .inner
-            })
-            .inner
-                | {
-                    ui.add_space(space::SM);
-                    ui.spacing_mut().item_spacing.x = space::XL * 1.5;
-                    ui.columns(2, |columns| {
-                        for (i, (title, actions)) in GROUPS.iter().enumerate() {
-                            shortcut_group(&mut columns[i % 2], title, actions, colors);
-                        }
+        let close = match &self.modal {
+            Modal::None => false,
+            Modal::Shortcuts => {
+                let modal = egui::Modal::new(egui::Id::unique("shortcuts"))
+                    .frame(frame)
+                    .show(ctx, |ui| {
+                        ui.set_width(660.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Keyboard shortcuts").size(text::TITLE));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                icons::small_button(ui, Icon::Close, "Close").clicked()
+                            })
+                            .inner
+                        })
+                        .inner
+                            | {
+                                ui.add_space(space::SM);
+                                ui.spacing_mut().item_spacing.x = space::XL * 1.5;
+                                ui.columns(2, |columns| {
+                                    for (i, (title, actions)) in GROUPS.iter().enumerate() {
+                                        shortcut_group(&mut columns[i % 2], title, actions, colors);
+                                    }
+                                });
+                                let sections = "Ctrl+1 to Ctrl+0 open the sections in the sidebar.";
+                                widgets::hint(ui, sections, colors);
+                                false
+                            }
                     });
-                    let sections = "Ctrl+1 to Ctrl+0 open the sections in the sidebar.";
-                    widgets::hint(ui, sections, colors);
-                    false
-                }
-        });
-        if modal.inner || modal.should_close() {
-            self.shortcuts_open = false;
+                modal.inner || modal.should_close()
+            }
+            Modal::BuildReport(report) => {
+                let modal = egui::Modal::new(egui::Id::unique("build_report"))
+                    .frame(frame)
+                    .show(ctx, |ui| {
+                        ui.set_width(540.0);
+                        ui.heading("Save as project (experimental)");
+                        ui.label("Nobody has opened a rebuilt project in the Fusion editor yet.");
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .max_height(ctx.content_rect().height() * 0.5)
+                            .show(ui, |ui| {
+                                ui.label(report);
+                            });
+                        ui.horizontal(|ui| {
+                            if ui.button("Copy notes").clicked() {
+                                commands.push(Command::Copy {
+                                    text: report.clone(),
+                                    what: "notes",
+                                });
+                            }
+                            ui.button("Close").clicked()
+                        })
+                        .inner
+                    });
+                modal.inner || modal.should_close()
+            }
+        };
+        if close {
+            self.modal = Modal::None;
         }
     }
 }
@@ -513,43 +608,19 @@ impl eframe::App for App {
         if let Some(path) = dropped {
             self.open(path);
         }
-        for command in
-            command::read_keyboard(&ctx, self.shortcuts_open || self.build_report.is_some())
-        {
+        let (key_commands, mut input) =
+            command::read_keyboard(&ctx, !matches!(self.modal, Modal::None));
+        for command in key_commands {
             self.run(&ctx, command);
         }
-        self.input.advance();
 
         let mut commands = Vec::new();
         self.toolbar(ui, &mut commands);
         self.status_bar(ui);
         views::player::show(ui, &mut self.player, self.colors, &mut commands);
         self.navigation(ui, &mut commands);
-        self.content(ui, &mut commands);
-        self.shortcuts(&ctx);
-        if let Some(report) = &self.build_report {
-            let modal = egui::Modal::new(egui::Id::unique("build_report")).show(&ctx, |ui| {
-                ui.set_width(540.0);
-                ui.heading("Save as project (experimental)");
-                ui.label("Nobody has opened a rebuilt project in the Fusion editor yet.");
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.5)
-                    .show(ui, |ui| {
-                        ui.label(report);
-                    });
-                ui.horizontal(|ui| {
-                    if ui.button("Copy notes").clicked() {
-                        ctx.copy_text(report.clone());
-                    }
-                    ui.button("Close").clicked()
-                })
-                .inner
-            });
-            if modal.inner || modal.should_close() {
-                self.build_report = None;
-            }
-        }
+        self.content(ui, &mut input, &mut commands);
+        self.show_modal(&ctx, &mut commands);
         self.notices.show(&ctx, self.colors, size::STATUS_BAR);
         drop_hint(&ctx, self.colors);
 
@@ -600,24 +671,27 @@ impl App {
     }
 
     pub const fn has_document(&self) -> bool {
-        self.document.is_some() || self.source.is_some()
+        !matches!(self.workspace, Workspace::Empty)
     }
 
     /// Whether files, images, and sounds have finished loading.
     pub fn is_settled(&self) -> bool {
-        let loading = self.document.as_ref().is_some_and(|d| d.images.is_busy());
+        let loading = self
+            .workspace
+            .document()
+            .is_some_and(|d| d.images.is_busy());
         let decoding = self.player.name().is_some() && self.player.clip().is_none();
         self.opening.is_none() && !self.building && !loading && !decoding
     }
 
     pub fn project(&self) -> Option<&Arc<Project>> {
-        self.document.as_ref().map(|d| &d.project)
+        self.workspace.document().map(|d| &d.project)
     }
 
     pub fn place(&mut self) -> &mut crate::place::Place {
         &mut self
-            .document
-            .as_mut()
+            .workspace
+            .document_mut()
             .expect("an open project")
             .history
             .current
@@ -632,7 +706,7 @@ impl App {
     }
 
     pub fn use_light_theme(&mut self, ctx: &egui::Context) {
-        self.colors = theme::resolve(ThemeKind::Paper);
+        self.colors = theme::resolve(ctx, ThemeKind::Paper);
         theme::apply(ctx, self.colors);
     }
 }

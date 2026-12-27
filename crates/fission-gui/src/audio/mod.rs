@@ -4,9 +4,9 @@ mod output;
 
 use std::io::Cursor;
 use std::num::NonZero;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -30,7 +30,10 @@ pub struct Clip {
 
 impl Clip {
     /// Decodes at most `length` sample frames of an audio file.
-    fn decode(data: Vec<u8>, length: usize) -> Result<Self, String> {
+    fn decode(
+        data: impl AsRef<[u8]> + Send + Sync + 'static,
+        length: usize,
+    ) -> Result<Self, String> {
         let source = rodio::Decoder::new(Cursor::new(data)).map_err(|e| e.to_string())?;
         let stored = usize::from(source.channels().get());
         let rate = source.sample_rate().get();
@@ -88,15 +91,28 @@ fn load(project: &Project, index: usize) -> Result<Clip, String> {
     }
 }
 
+/// Zero-copy shared byte buffer for `rodio::Decoder`, which requires `'static`.
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 fn decode_wav(data: Vec<u8>) -> Result<Clip, String> {
-    let Some(wav) = Wav::parse(&data) else {
-        return Clip::decode(data, usize::MAX);
-    };
-    if let Some((padded, length)) = wav.pad_adpcm() {
+    let data = Arc::new(data);
+    if let Some(wav) = Wav::parse(&data)
+        && let Some((padded, length)) = wav.pad_adpcm()
+    {
         return Clip::decode(padded, length);
     }
-    let repaired = wav.rebuild(wav.data);
-    Clip::decode(data, usize::MAX).or_else(|_| Clip::decode(repaired, usize::MAX))
+    Clip::decode(SharedBytes(Arc::clone(&data)), usize::MAX).or_else(|err| {
+        let Some(wav) = Wav::parse(&data) else {
+            return Err(err);
+        };
+        Clip::decode(wav.rebuild(wav.data), usize::MAX)
+    })
 }
 
 /// The parts of a WAV file that matter for playback.
@@ -193,7 +209,6 @@ struct Voice {
     /// Volume from 0 to 1, stored as bits.
     volume: AtomicU32,
     looping: AtomicBool,
-    ended: AtomicBool,
 }
 
 impl Voice {
@@ -216,7 +231,7 @@ impl Voice {
             }
             if position >= length {
                 frame.fill(0);
-                position += 1;
+                position = position.saturating_add(1);
                 continue;
             }
             let start = position * self.clip.channels;
@@ -226,10 +241,13 @@ impl Voice {
             position += 1;
         }
         self.position.store(position, Ordering::Release);
-        // The device still holds the last samples when the first silence is written.
-        if position >= length + self.clip.rate as usize / Self::TAILS_PER_SECOND {
-            self.ended.store(true, Ordering::Release);
-        }
+    }
+
+    /// True once the sound and its trailing silence have played out and no seek is pending.
+    fn is_ended(&self) -> bool {
+        let tail = (self.clip.rate as usize / Self::TAILS_PER_SECOND).max(1);
+        self.seek.load(Ordering::Acquire) == NO_SEEK
+            && self.position.load(Ordering::Acquire) >= self.clip.len().saturating_add(tail)
     }
 
     fn position(&self) -> usize {
@@ -247,9 +265,6 @@ impl Voice {
         }
     }
 }
-
-/// Holds the first error of the audio thread until the interface shows it.
-type ErrorSlot = Arc<Mutex<Option<String>>>;
 
 enum State {
     Empty,
@@ -269,7 +284,6 @@ pub struct Player {
     loaded: Option<(usize, String)>,
     volume: f32,
     looping: bool,
-    errors: ErrorSlot,
 }
 
 impl Player {
@@ -280,7 +294,6 @@ impl Player {
             loaded: None,
             volume,
             looping: false,
-            errors: ErrorSlot::default(),
         }
     }
 
@@ -322,7 +335,10 @@ impl Player {
             playing,
         } = &mut self.state
         {
-            if *playing && voice.ended.load(Ordering::Acquire) {
+            if let Some(error) = output.take_error() {
+                return Some(self.fail(&error));
+            }
+            if *playing && voice.is_ended() {
                 *playing = false;
                 output.pause();
             }
@@ -330,12 +346,7 @@ impl Player {
                 self.ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
-        let error = self
-            .errors
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        Some(self.fail(&error))
+        None
     }
 
     fn start(&mut self, clip: Clip) {
@@ -345,9 +356,8 @@ impl Player {
             seek: AtomicUsize::new(NO_SEEK),
             volume: AtomicU32::new(self.volume.to_bits()),
             looping: AtomicBool::new(self.looping),
-            ended: AtomicBool::new(false),
         });
-        let output = Output::open(&voice, &self.errors, &self.ctx);
+        let output = Output::open(&voice, &self.ctx);
         self.state = State::Ready {
             voice,
             output,
@@ -372,7 +382,7 @@ impl Player {
         };
         *playing = !*playing;
         if *playing {
-            if voice.ended.swap(false, Ordering::AcqRel) && voice.position() >= voice.clip.len() {
+            if voice.is_ended() || voice.position() >= voice.clip.len() {
                 voice.seek.store(0, Ordering::Release);
             }
             output.resume();
@@ -386,7 +396,6 @@ impl Player {
         if let State::Ready { voice, output, .. } = &mut self.state {
             let target = (voice.clip.len() as f64 * f64::from(fraction.clamp(0.0, 1.0))) as usize;
             voice.seek.store(target, Ordering::Release);
-            voice.ended.store(false, Ordering::Release);
             output.flush();
         }
     }
@@ -459,7 +468,6 @@ mod tests {
             seek: AtomicUsize::new(NO_SEEK),
             volume: AtomicU32::new(1.0_f32.to_bits()),
             looping: AtomicBool::new(looping),
-            ended: AtomicBool::new(false),
         }
     }
 
@@ -469,10 +477,13 @@ mod tests {
         let mut out = [9; 8];
         voice.fill(&mut out);
         assert_eq!(out, [1, -1, 2, -2, 3, -3, 0, 0]);
-        assert!(!voice.ended.load(Ordering::Relaxed));
+        assert!(!voice.is_ended());
         voice.fill(&mut [9; 40]);
-        assert!(voice.ended.load(Ordering::Relaxed));
+        assert!(voice.is_ended());
         assert_eq!(voice.position(), 3);
+        // A pending seek clears endedness immediately without racing the audio thread.
+        voice.seek.store(1, Ordering::Release);
+        assert!(!voice.is_ended());
     }
 
     #[test]
@@ -483,7 +494,7 @@ mod tests {
         let mut out = [9; 6];
         voice.fill(&mut out);
         assert_eq!(out, [3, -3, 1, -1, 2, -2]);
-        assert!(!voice.ended.load(Ordering::Relaxed));
+        assert!(!voice.is_ended());
     }
 
     #[test]

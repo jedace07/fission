@@ -9,17 +9,19 @@ pub use device::Output;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod pulse {
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::sync::{Arc, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::thread;
 
     use eframe::egui;
     use futures_executor::block_on;
     use pulseaudio::{AsPlaybackSource, Client, ClientError, PlaybackStream, protocol};
 
-    use super::super::{ErrorSlot, Voice};
+    use super::super::Voice;
 
     /// Length of audio buffered by the server. Short, so the position shown stays accurate.
     const LATENCY_MS: u32 = 60;
+
+    type ErrorSlot = Arc<Mutex<Option<String>>>;
 
     enum Request {
         Pause,
@@ -30,20 +32,28 @@ mod pulse {
     /// A `PulseAudio` or `PipeWire` stream, closed when dropped.
     pub struct Output {
         requests: Sender<Request>,
+        errors: ErrorSlot,
     }
 
     impl Output {
-        pub fn open(voice: &Arc<Voice>, errors: &ErrorSlot, ctx: &egui::Context) -> Self {
+        pub fn open(voice: &Arc<Voice>, ctx: &egui::Context) -> Self {
             let (requests, receiver) = channel();
-            let (voice, errors, ctx) = (Arc::clone(voice), Arc::clone(errors), ctx.clone());
+            let errors = ErrorSlot::default();
+            let (voice, slot, ctx) = (Arc::clone(voice), Arc::clone(&errors), ctx.clone());
             thread::spawn(move || {
                 if let Err(error) = run(voice, &receiver) {
-                    *errors.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(error.to_string());
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
                     ctx.request_repaint();
                 }
             });
-            Self { requests }
+            Self { requests, errors }
+        }
+
+        pub fn take_error(&mut self) -> Option<String> {
+            self.errors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
         }
 
         pub fn pause(&self) {
@@ -78,7 +88,7 @@ mod pulse {
 
     fn open_stream(client: &Client, voice: Arc<Voice>) -> Result<PlaybackStream, ClientError> {
         let channels = voice.channels().get();
-        let bytes_per_ms = voice.clip.rate * u32::from(channels) * 2 / 1000;
+        let bytes_per_ms = (voice.clip.rate * u32::from(channels) * 2 / 1000).max(1);
         let params = protocol::PlaybackStreamParams {
             sample_spec: protocol::SampleSpec {
                 format: protocol::SampleFormat::S16Le,
@@ -118,22 +128,24 @@ mod pulse {
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 mod device {
-    use std::sync::{Arc, PoisonError};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use eframe::egui;
     use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
-    use super::super::{ErrorSlot, Voice};
+    use super::super::Voice;
 
     /// A stream on the default audio device, closed when dropped.
     pub struct Output {
         // Dropping the device stops playback, so it lives next to the player that uses it.
         stream: Option<Box<(MixerDeviceSink, Player)>>,
+        error: Option<String>,
     }
 
     impl Output {
-        pub fn open(voice: &Arc<Voice>, errors: &ErrorSlot, _ctx: &egui::Context) -> Self {
+        pub fn open(voice: &Arc<Voice>, _ctx: &egui::Context) -> Self {
+            let mut error = None;
             let stream = match DeviceSinkBuilder::open_default_sink() {
                 Ok(device) => {
                     let player = Player::connect_new(device.mixer());
@@ -143,13 +155,16 @@ mod device {
                     });
                     Some(Box::new((device, player)))
                 }
-                Err(error) => {
-                    *errors.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(error.to_string());
+                Err(err) => {
+                    error = Some(err.to_string());
                     None
                 }
             };
-            Self { stream }
+            Self { stream, error }
+        }
+
+        pub const fn take_error(&mut self) -> Option<String> {
+            self.error.take()
         }
 
         pub fn pause(&self) {

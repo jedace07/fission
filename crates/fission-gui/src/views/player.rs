@@ -126,6 +126,9 @@ fn paint_peaks(ui: &Ui, rect: Rect, peaks: &[f32], progress: f32, colors: Colors
     const BAR: f32 = 2.0;
     const STRIDE: f32 = 3.0;
     let bars = (rect.width() / STRIDE) as usize;
+    if peaks.is_empty() || bars == 0 {
+        return;
+    }
     let played = rect.left() + rect.width() * progress;
     let mut mesh = egui::Mesh::default();
     for bar in 0..bars {

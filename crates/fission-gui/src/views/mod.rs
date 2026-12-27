@@ -28,7 +28,6 @@ pub struct Views {
     globals: globals::Globals,
     images: images::Images,
     sounds: sounds::Sounds,
-    shaders: shaders::Shaders,
     references: references::References,
     chunks: chunks::Chunks,
 }
@@ -43,7 +42,7 @@ impl Views {
             Section::Extensions => extensions::show(ui, cx),
             Section::Images => self.images.show(ui, cx),
             Section::Sounds => self.sounds.show(ui, cx),
-            Section::Shaders => self.shaders.show(ui, cx),
+            Section::Shaders => shaders::show(ui, cx),
             Section::References => self.references.show(ui, cx),
             Section::Chunks => self.chunks.show(ui, cx),
         }

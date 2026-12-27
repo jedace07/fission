@@ -27,7 +27,6 @@ pub enum Command {
     SaveProject,
     ToggleShortcuts,
     Quit,
-    View(ViewCommand),
 }
 
 /// Something that can be saved to a file.
@@ -60,48 +59,29 @@ pub enum ViewCommand {
     Deselect,
 }
 
-/// View commands on their way to the open view, which takes the ones it handles.
-///
-/// Requests made while drawing arrive one pass later, when every part of the view can react.
+/// View commands from this pass's keyboard shortcuts, consumed by the open view.
 #[derive(Debug, Default)]
-pub struct ViewInput {
-    current: Vec<ViewCommand>,
-    next: Vec<ViewCommand>,
-}
+pub struct ViewInput(Vec<ViewCommand>);
 
 impl ViewInput {
-    pub fn push(&mut self, command: ViewCommand) {
-        self.next.push(command);
-    }
-
-    /// Starts a new pass, dropping commands that no view wanted.
-    pub fn advance(&mut self) {
-        self.current = std::mem::take(&mut self.next);
-    }
-
     pub fn take(&mut self, command: ViewCommand) -> bool {
-        let found = self.current.iter().position(|c| *c == command);
-        found.map(|i| self.current.remove(i)).is_some()
-    }
-
-    pub const fn is_waiting(&self) -> bool {
-        !self.next.is_empty()
+        let found = self.0.iter().position(|c| *c == command);
+        found.map(|i| self.0.remove(i)).is_some()
     }
 }
 
-/// When a shortcut is available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    /// Always, even while typing.
-    Global,
-    /// Only while no text field or menu has the keyboard.
-    View,
+/// Where an [`Action`] is routed and when its shortcut is available.
+#[derive(Debug, Clone, PartialEq)]
+enum ActionTarget {
+    /// Always available, even while typing.
+    Global(Command),
+    /// Only available while no text field or menu has the keyboard.
+    View(ViewCommand),
 }
 
 pub struct Action {
     pub label: &'static str,
-    pub command: Command,
-    scope: Scope,
+    target: ActionTarget,
     shortcuts: &'static [KeyboardShortcut],
 }
 
@@ -113,8 +93,7 @@ impl Action {
     ) -> Self {
         Self {
             label,
-            command,
-            scope: Scope::Global,
+            target: ActionTarget::Global(command),
             shortcuts,
         }
     }
@@ -126,8 +105,7 @@ impl Action {
     ) -> Self {
         Self {
             label,
-            command: Command::View(command),
-            scope: Scope::View,
+            target: ActionTarget::View(command),
             shortcuts,
         }
     }
@@ -158,11 +136,13 @@ impl Action {
         ctx.input_mut(|i| self.shortcuts.iter().any(|key| i.consume_shortcut(key)))
     }
 
-    /// An icon button that queues the command, with the shortcut in its tooltip.
+    /// An icon button that queues a global command, with the shortcut in its tooltip.
     pub fn button(&self, ui: &mut egui::Ui, icon: Icon, commands: &mut Vec<Command>) {
         let tooltip = self.tooltip(ui.ctx());
-        if icons::button(ui, icon, &tooltip, false).clicked() {
-            commands.push(self.command.clone());
+        if icons::button(ui, icon, &tooltip, false).clicked()
+            && let ActionTarget::Global(command) = &self.target
+        {
+            commands.push(command.clone());
         }
     }
 
@@ -290,21 +270,26 @@ pub const GROUPS: [(&str, &[Action]); 4] = [
     ),
 ];
 
-/// Turns this pass's key presses into commands.
-pub fn read_keyboard(ctx: &egui::Context, modal_open: bool) -> Vec<Command> {
+/// Turns this pass's key presses into global and view commands.
+pub fn read_keyboard(ctx: &egui::Context, modal_open: bool) -> (Vec<Command>, ViewInput) {
     let mut commands = Vec::new();
+    let mut view = Vec::new();
     let typing = ctx.text_edit_focused() || egui::Popup::is_any_open(ctx);
 
     for action in GROUPS.iter().flat_map(|(_, actions)| *actions) {
-        let available = match action.scope {
-            Scope::Global => !modal_open || action.command == Command::ToggleShortcuts,
-            Scope::View => {
-                let filter = action.command == Command::View(ViewCommand::Filter);
-                !modal_open && (!typing || filter)
+        match &action.target {
+            ActionTarget::Global(command) => {
+                let available = !modal_open || *command == Command::ToggleShortcuts;
+                if available && action.consume(ctx) {
+                    commands.push(command.clone());
+                }
             }
-        };
-        if available && action.consume(ctx) {
-            commands.push(action.command.clone());
+            ActionTarget::View(command) => {
+                let available = !modal_open && (!typing || *command == ViewCommand::Filter);
+                if available && action.consume(ctx) {
+                    view.push(*command);
+                }
+            }
         }
     }
     if !modal_open {
@@ -314,7 +299,7 @@ pub fn read_keyboard(ctx: &egui::Context, modal_open: bool) -> Vec<Command> {
             }
         }
     }
-    commands
+    (commands, ViewInput(view))
 }
 
 #[cfg(test)]
@@ -324,16 +309,11 @@ mod tests {
     use super::{GROUPS, ViewCommand, ViewInput};
 
     #[test]
-    fn requests_last_exactly_one_pass() {
-        let mut input = ViewInput::default();
-        input.push(ViewCommand::Fit);
-        assert!(!input.take(ViewCommand::Fit));
-        input.advance();
+    fn view_commands_are_consumed_once() {
+        let mut input = ViewInput(vec![ViewCommand::Fit, ViewCommand::Next]);
         assert!(input.take(ViewCommand::Fit));
         assert!(!input.take(ViewCommand::Fit));
-        input.push(ViewCommand::Next);
-        input.advance();
-        input.advance();
+        assert!(input.take(ViewCommand::Next));
         assert!(!input.take(ViewCommand::Next));
     }
 

@@ -11,7 +11,7 @@ use fission_core::ast::Frame;
 use crate::command::{self, ViewCommand};
 use crate::cx::Cx;
 use crate::icons::{self, Icon};
-use crate::look::{self, Look};
+use crate::look::Look;
 use crate::place::QueryKind;
 use crate::style::text;
 use crate::theme;
@@ -120,8 +120,7 @@ impl Canvas {
     }
 
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, frame: &Frame) {
-        let project = cx.project.clone();
-        self.load(&project, frame);
+        self.load(cx.project, frame);
         if cx.input.take(ViewCommand::ToggleHidden) {
             self.show_hidden = !self.show_hidden;
         }
@@ -134,39 +133,39 @@ impl Canvas {
             WidgetInfo::labeled(egui::Role::Image, true, format!("Layout of {}", frame.name))
         });
         let bounds = Rect::from_min_size(Pos2::ZERO, frame_size(frame));
-        self.reveal_selection(cx, &project);
+        self.reveal_selection(cx);
         self.view.update(&response, bounds, cx.input);
 
         let painter = ui.painter_at(rect);
         let surface = theme::mix(cx.colors.canvas, egui::Color32::BLACK, 0.25);
         painter.rect_filled(rect, 0.0, surface);
         let page = self.view.to_screen(bounds);
-        painter.rect_filled(page, 0.0, look::color(frame.background_color));
-        self.paint_items(&painter, cx, &project);
-        self.paint_outlines(&painter, cx, &project, page);
+        let [r, g, b] = frame.background_rgb();
+        painter.rect_filled(page, 0.0, egui::Color32::from_rgb(r, g, b));
+        self.paint_items(&painter, cx);
+        self.paint_outlines(&painter, cx, page);
 
         let under_pointer = response
             .hover_pos()
-            .map(|p| self.items_at(self.view.to_content(p), cx, &project))
+            .map(|p| self.items_at(self.view.to_content(p), cx))
             .unwrap_or_default();
-        self.paint_hover(&painter, cx, &project, frame, &under_pointer);
+        self.paint_hover(&painter, cx, frame, &under_pointer);
         if response.clicked() {
             cx.place.instance = next_pick(&under_pointer, cx.place.instance);
             self.revealed = cx.place.instance;
         }
-        self.context_menu(&response, cx, &project, frame);
+        self.context_menu(&response, cx, frame);
 
-        let zoom = self.view.zoom;
-        let (show_hidden, show_window) = (self.show_hidden, &mut self.show_window);
-        viewport::controls(ui, rect, zoom, cx.colors, cx.input, |ui, input| {
-            let icon = if show_hidden {
+        let (show_hidden, show_window) = (&mut self.show_hidden, &mut self.show_window);
+        viewport::controls(ui, rect, &mut self.view, cx.colors, |ui| {
+            let icon = if *show_hidden {
                 Icon::Visible
             } else {
                 Icon::Hidden
             };
             let tooltip = command::TOGGLE_HIDDEN.tooltip(ui.ctx());
-            if icons::button(ui, icon, &tooltip, show_hidden).clicked() {
-                input.push(ViewCommand::ToggleHidden);
+            if icons::button(ui, icon, &tooltip, *show_hidden).clicked() {
+                *show_hidden = !*show_hidden;
             }
             if icons::button(ui, Icon::Window, "Outline the game window", *show_window).clicked() {
                 *show_window = !*show_window;
@@ -176,13 +175,13 @@ impl Canvas {
     }
 
     /// Pans to an instance that was selected from outside the canvas.
-    fn reveal_selection(&mut self, cx: &Cx<'_>, project: &Project) {
+    fn reveal_selection(&mut self, cx: &Cx<'_>) {
         if self.revealed == cx.place.instance {
             return;
         }
         self.revealed = cx.place.instance;
         let target = self.items().find(|i| Some(i.instance) == self.revealed);
-        if let Some(rect) = target.map(|i| i.look.bounds(i.at, project, cx.images)) {
+        if let Some(rect) = target.map(|i| i.look.bounds(i.at, cx.project, cx.images)) {
             self.view.reveal(rect);
         }
     }
@@ -191,13 +190,13 @@ impl Canvas {
         self.scene.iter().flat_map(|s| &s.items)
     }
 
-    fn paint_items(&self, painter: &egui::Painter, cx: &mut Cx<'_>, project: &Project) {
+    fn paint_items(&self, painter: &egui::Painter, cx: &mut Cx<'_>) {
         let visible = self.view.visible();
         for item in self.items() {
             if !self.is_shown(item, cx.place.instance) {
                 continue;
             }
-            let mut bounds = item.look.bounds(item.at, project, cx.images);
+            let bounds = item.look.bounds(item.at, cx.project, cx.images);
             // An image's hotspot is unknown until it loads, so look a full image further.
             let loaded = item
                 .look
@@ -212,7 +211,6 @@ impl Canvas {
                 for image in item.look.images() {
                     cx.images.get(*image);
                 }
-                bounds = item.look.bounds(item.at, project, cx.images);
             }
             let opacity = if item.hidden { GHOST } else { item.opacity };
             item.look
@@ -221,12 +219,12 @@ impl Canvas {
     }
 
     /// Outlines the frame, the game window, and the selection.
-    fn paint_outlines(&self, painter: &egui::Painter, cx: &Cx<'_>, project: &Project, page: Rect) {
+    fn paint_outlines(&self, painter: &egui::Painter, cx: &Cx<'_>, page: Rect) {
         let edge = Stroke::new(1.0, cx.colors.muted.gamma_multiply(0.5));
         painter.rect_stroke(page, 0.0, edge, StrokeKind::Outside);
 
         if self.show_window
-            && let Some(header) = project.app_header()
+            && let Some(header) = cx.project.app_header()
         {
             let size = vec2(
                 f32::from(header.window_width),
@@ -250,7 +248,7 @@ impl Canvas {
         if let Some(item) = selected {
             let rect = self
                 .view
-                .to_screen(item.look.bounds(item.at, project, cx.images));
+                .to_screen(item.look.bounds(item.at, cx.project, cx.images));
             let stroke = Stroke::new(2.0, cx.colors.accent);
             painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Outside);
             painter.circle_filled(self.view.point_to_screen(item.at), 3.0, cx.colors.accent);
@@ -262,7 +260,6 @@ impl Canvas {
         &self,
         painter: &egui::Painter,
         cx: &Cx<'_>,
-        project: &Project,
         frame: &Frame,
         under_pointer: &[usize],
     ) {
@@ -274,12 +271,12 @@ impl Canvas {
         };
         let rect = self
             .view
-            .to_screen(item.look.bounds(item.at, project, cx.images));
+            .to_screen(item.look.bounds(item.at, cx.project, cx.images));
         let stroke = Stroke::new(1.0, cx.colors.accent.gamma_multiply(0.7));
         painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Outside);
 
         let galley = painter.layout_no_wrap(
-            instance_name(project, frame, target).to_owned(),
+            instance_name(cx.project, frame, target).to_owned(),
             FontId::proportional(text::SMALL),
             cx.colors.text,
         );
@@ -296,13 +293,13 @@ impl Canvas {
     }
 
     /// Instances at a point in the frame, from front to back.
-    fn items_at(&self, point: Pos2, cx: &Cx<'_>, project: &Project) -> Vec<usize> {
+    fn items_at(&self, point: Pos2, cx: &Cx<'_>) -> Vec<usize> {
         self.items()
             .rev()
             .filter(|i| self.is_shown(i, cx.place.instance))
             .filter(|i| {
                 i.look
-                    .bounds(i.at, project, cx.images)
+                    .bounds(i.at, cx.project, cx.images)
                     .expand(2.0 / self.view.zoom)
                     .contains(point)
             })
@@ -311,19 +308,13 @@ impl Canvas {
     }
 
     /// Lists the objects stacked under the pointer.
-    fn context_menu(
-        &self,
-        response: &egui::Response,
-        cx: &mut Cx<'_>,
-        project: &Project,
-        frame: &Frame,
-    ) {
+    fn context_menu(&self, response: &egui::Response, cx: &mut Cx<'_>, frame: &Frame) {
         const MAX_ITEMS: usize = 14;
         let memory = response.id.with("menu");
         if response.secondary_clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let mut stack = self.items_at(self.view.to_content(pointer), cx, project);
+            let mut stack = self.items_at(self.view.to_content(pointer), cx);
             stack.truncate(MAX_ITEMS);
             response.ctx.data_mut(|d| d.insert_temp(memory, stack));
         }
@@ -334,7 +325,7 @@ impl Canvas {
                 return;
             }
             for instance in stack {
-                let name = instance_name(project, frame, instance);
+                let name = instance_name(cx.project, frame, instance);
                 let handle = frame.instances[instance].object_info;
                 ui.menu_button(name, |ui| {
                     if ui.button("Select").clicked() {

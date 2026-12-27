@@ -1,6 +1,5 @@
 //! Refined palette system and `egui` theming (including KDE `kdeglobals` detection).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle, Visuals};
@@ -104,9 +103,15 @@ fn make_palette(canvas: [u8; 3], panel: [u8; 3], text: [u8; 3], accent: [u8; 3])
 }
 
 #[must_use]
-pub fn resolve(kind: ThemeKind) -> Colors {
+pub fn resolve(ctx: &egui::Context, kind: ThemeKind) -> Colors {
     match kind {
-        ThemeKind::System => kde_colors().unwrap_or_else(|| resolve(ThemeKind::Charcoal)),
+        ThemeKind::System => kde_colors().unwrap_or_else(|| {
+            let fallback = match ctx.system_theme() {
+                Some(egui::Theme::Light) => ThemeKind::Paper,
+                Some(egui::Theme::Dark) | None => ThemeKind::Charcoal,
+            };
+            resolve(ctx, fallback)
+        }),
         ThemeKind::Charcoal => {
             make_palette([22, 23, 27], [30, 31, 36], [232, 233, 237], [150, 188, 162])
         }
@@ -205,26 +210,66 @@ fn kde_colors() -> Option<Colors> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     let input = std::fs::read_to_string(base.join("kdeglobals")).ok()?;
+    parse_kde_colors(&input)
+}
 
+fn parse_kde_colors(input: &str) -> Option<Colors> {
     let mut group = "";
-    let mut map = HashMap::new();
+    let (mut panel, mut text, mut canvas, mut accent) = (None, None, None, None);
     for line in input.lines().map(str::trim) {
-        if line.starts_with('[') && line.ends_with(']') {
-            group = &line[1..line.len() - 1];
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            group = section;
         } else if let Some((k, v)) = line.split_once('=') {
-            map.insert(format!("{group}/{}", k.trim()), v.trim());
+            match (group, k.trim()) {
+                ("Colors:Window", "BackgroundNormal") => panel = parse_rgb(v),
+                ("Colors:Window", "ForegroundNormal") => text = parse_rgb(v),
+                ("Colors:View", "BackgroundNormal") => canvas = parse_rgb(v),
+                ("Colors:Selection", "BackgroundNormal") => accent = parse_rgb(v),
+                _ => {}
+            }
         }
     }
 
-    let get = |g: &str, k: &str| -> Option<[u8; 3]> {
-        let v = map.get(&format!("{g}/{k}"))?;
-        let mut p = v.split(',').map(str::trim).map(str::parse::<u8>);
-        Some([p.next()?.ok()?, p.next()?.ok()?, p.next()?.ok()?])
-    };
-
-    let panel = get("Colors:Window", "BackgroundNormal")?;
-    let text = get("Colors:Window", "ForegroundNormal")?;
-    let canvas = get("Colors:View", "BackgroundNormal").unwrap_or(panel);
-    let accent = get("Colors:Selection", "BackgroundNormal").unwrap_or([136, 166, 243]);
+    let panel = panel?;
+    let text = text?;
+    let canvas = canvas.unwrap_or(panel);
+    let accent = accent.unwrap_or([136, 166, 243]);
     Some(make_palette(canvas, panel, text, accent))
+}
+
+fn parse_rgb(value: &str) -> Option<[u8; 3]> {
+    let mut parts = value.split(',').map(str::trim).map(str::parse::<u8>);
+    Some([
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::Color32;
+
+    use super::parse_kde_colors;
+
+    #[test]
+    fn parses_kdeglobals_palette() {
+        let ini = "\
+[Colors:Window]
+BackgroundNormal=30, 31, 36
+ForegroundNormal=232,233,237
+
+[Colors:View]
+BackgroundNormal=22,23,27
+
+[Colors:Selection]
+BackgroundNormal=150,188,162
+";
+        let colors = parse_kde_colors(ini).expect("valid palette");
+        assert_eq!(colors.panel, Color32::from_rgb(30, 31, 36));
+        assert_eq!(colors.text, Color32::from_rgb(232, 233, 237));
+        assert_eq!(colors.canvas, Color32::from_rgb(22, 23, 27));
+        assert_eq!(colors.accent, Color32::from_rgb(150, 188, 162));
+        assert!(parse_kde_colors("[Colors:Window]\nBackgroundNormal=1,2\n").is_none());
+    }
 }

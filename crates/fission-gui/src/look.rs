@@ -122,16 +122,20 @@ impl Look {
                 display: CounterDisplay::Numbers,
                 images,
                 ..
-            } => Self::Digits(
-                object
+            } => {
+                let digits: Vec<usize> = object
                     .counter_initial
                     .unwrap_or(0)
                     .to_string()
                     .chars()
                     .filter_map(|c| images.get("0123456789-".find(c)?).copied())
                     .filter_map(image)
-                    .collect(),
-            ),
+                    .collect();
+                if digits.is_empty() {
+                    return None;
+                }
+                Self::Digits(digits)
+            }
             ObjectVisual::Counter {
                 display: CounterDisplay::Animation,
                 images,
@@ -289,11 +293,19 @@ fn paint_shape(
             }
         }
         Fill::Gradient { from, to, vertical } => {
+            if !rect.is_positive() {
+                return;
+            }
+            let span = if *vertical {
+                rect.height()
+            } else {
+                rect.width()
+            };
             let blend = |p: Pos2| {
                 let t = if *vertical {
-                    (p.y - rect.top()) / rect.height()
+                    (p.y - rect.top()) / span
                 } else {
-                    (p.x - rect.left()) / rect.width()
+                    (p.x - rect.left()) / span
                 };
                 from.lerp_to_gamma(*to, t.clamp(0.0, 1.0))
                     .gamma_multiply(opacity)

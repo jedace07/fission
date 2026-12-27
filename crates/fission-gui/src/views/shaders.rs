@@ -9,62 +9,55 @@ use crate::icons::Icon;
 use crate::style::text;
 use crate::widgets::{self, Row};
 
-#[derive(Default)]
-pub struct Shaders;
-
-impl Shaders {
-    #[allow(clippy::unused_self)]
-    pub fn show(&self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
-        let shaders = project.shaders();
-        super::list_panel(ui, cx, |ui, cx| {
-            widgets::caption(ui, &format!("Shaders ({})", shaders.len()), cx.colors);
-            let selected = cx
-                .place
-                .shader
-                .and_then(|i| shaders.iter().position(|s| s.index == i));
-            let outcome = widgets::list(
-                ui,
-                "shaders",
-                shaders.len(),
-                selected,
-                cx.input,
-                cx.colors,
-                |i| {
-                    let shader = &shaders[i];
-                    let kind = if shader.source.is_some() {
-                        "source"
-                    } else {
-                        "compiled"
-                    };
-                    Row::new(shader.label(), kind)
-                },
-            );
-            if let Some(row) = outcome.selected {
-                cx.place.shader = Some(shaders[row].index);
-            }
-        });
-
-        let selected = cx.place.shader;
-        let Some(shader) = shaders.iter().find(|s| Some(s.index) == selected) else {
-            super::body(ui, cx, |ui, cx| {
-                let (title, detail) = if shaders.is_empty() {
-                    ("No shaders", "This project has no shader bank.")
+pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
+    let shaders = cx.project.shaders();
+    super::list_panel(ui, cx, |ui, cx| {
+        widgets::caption(ui, &format!("Shaders ({})", shaders.len()), cx.colors);
+        let selected = cx
+            .place
+            .shader
+            .and_then(|i| shaders.iter().position(|s| s.index == i));
+        let outcome = widgets::list(
+            ui,
+            "shaders",
+            shaders.len(),
+            selected,
+            cx.input,
+            cx.colors,
+            |i| {
+                let shader = &shaders[i];
+                let kind = if shader.source.is_some() {
+                    "source"
                 } else {
-                    ("No shader selected", "Pick one to read its code.")
+                    "compiled"
                 };
-                widgets::empty_state(ui, Icon::Shader, title, detail, cx.colors);
-            });
-            return;
-        };
-        header(ui, cx, shader);
+                Row::new(shader.label(), kind)
+            },
+        );
+        if let Some(row) = outcome.selected {
+            cx.place.shader = Some(shaders[row].index);
+        }
+    });
+
+    let selected = cx.place.shader;
+    let Some(shader) = shaders.iter().find(|s| Some(s.index) == selected) else {
         super::body(ui, cx, |ui, cx| {
-            egui::ScrollArea::both()
-                .id_salt(("shader", shader.index))
-                .auto_shrink(false)
-                .show(ui, |ui| contents(ui, cx, shader));
+            let (title, detail) = if shaders.is_empty() {
+                ("No shaders", "This project has no shader bank.")
+            } else {
+                ("No shader selected", "Pick one to read its code.")
+            };
+            widgets::empty_state(ui, Icon::Shader, title, detail, cx.colors);
         });
-    }
+        return;
+    };
+    header(ui, cx, shader);
+    super::body(ui, cx, |ui, cx| {
+        egui::ScrollArea::both()
+            .id_salt(("shader", shader.index))
+            .auto_shrink(false)
+            .show(ui, |ui| contents(ui, cx, shader));
+    });
 }
 
 fn header(ui: &mut Ui, cx: &mut Cx<'_>, shader: &ShaderEntry) {

@@ -24,7 +24,7 @@ struct Entry {
 
 impl Globals {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
+        let project = cx.project;
         let named = |name: &Option<String>, kind: &str, index: usize| {
             name.as_ref().map_or_else(
                 || format!("{kind} {index}"),

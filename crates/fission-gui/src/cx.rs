@@ -1,7 +1,6 @@
 //! What every view gets to work with.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use fission_core::Project;
 use fission_core::ast::{BackdropFill, ObjectInfo, ObjectVisual};
@@ -15,7 +14,7 @@ use crate::theme::Colors;
 
 pub struct Cx<'a> {
     pub building: bool,
-    pub project: &'a Arc<Project>,
+    pub project: &'a Project,
     pub usage: &'a Usage,
     pub images: &'a mut ImageStore,
     pub place: &'a mut Place,

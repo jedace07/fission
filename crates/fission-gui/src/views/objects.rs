@@ -33,7 +33,7 @@ impl Default for Objects {
 
 impl Objects {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let project = cx.project.clone();
+        let project = cx.project;
         super::list_panel(ui, cx, |ui, cx| self.list(ui, cx));
         let Some(object) = cx.place.object.and_then(|h| project.object_by_handle(h)) else {
             super::body(ui, cx, |ui, cx| {
@@ -57,7 +57,7 @@ impl Objects {
                 .show(ui, |ui| details(ui, cx, object));
         });
         super::stage(ui, cx, |ui, cx| match &object.visual {
-            Some(ObjectVisual::Active { animations }) if object.visual.is_some() => {
+            Some(ObjectVisual::Active { animations }) => {
                 self.sprites.show(ui, cx, object.handle, animations);
             }
             _ => self.still(ui, cx, object),
@@ -65,7 +65,7 @@ impl Objects {
     }
 
     fn list(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let (project, colors) = (cx.project.clone(), cx.colors);
+        let (project, colors) = (cx.project, cx.colors);
         let hint = "Filter by name or type";
         widgets::filter_field(ui, &mut self.filter, hint, cx.input, colors);
         let needle = self.filter.trim().to_lowercase();
@@ -117,7 +117,7 @@ impl Objects {
         let painter = ui.painter_at(rect);
         viewport::paint_checkerboard(&painter, self.preview.to_screen(bounds), cx.colors.dark);
         look.paint(&painter, &self.preview, bounds, cx.images, 1.0, cx.colors);
-        viewport::controls(ui, rect, self.preview.zoom, cx.colors, cx.input, |_, _| {});
+        viewport::controls(ui, rect, &mut self.preview, cx.colors, |_| {});
     }
 }
 
@@ -209,13 +209,10 @@ fn actions(ui: &mut Ui, cx: &mut Cx<'_>, object: &ObjectInfo) {
     }
     widgets::section(ui, "Placed in", cx.colors, |ui| {
         // One link per frame, to the object's first placement there.
-        let mut last_frame = None;
-        for (frame, instance) in placements {
-            if last_frame.replace(*frame) == Some(*frame) {
-                continue;
-            }
-            let count = placements.iter().filter(|(f, _)| f == frame).count();
-            let name = &cx.project.frames()[*frame].name;
+        for group in placements.chunk_by(|a, b| a.0 == b.0) {
+            let (frame, instance) = group[0];
+            let count = group.len();
+            let name = &cx.project.frames()[frame].name;
             let label = if count == 1 {
                 name.clone()
             } else {
@@ -223,7 +220,7 @@ fn actions(ui: &mut Ui, cx: &mut Cx<'_>, object: &ObjectInfo) {
             };
             let link = egui::Link::new(RichText::new(label).size(text::LABEL));
             if ui.add(link).clicked() {
-                cx.go(cx.place.with_instance(*frame, *instance));
+                cx.go(cx.place.with_instance(frame, instance));
             }
         }
     });

@@ -327,6 +327,17 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     window.get_by_label("Close").click();
     window.run_steps(4);
     assert!(window.query_by_label("Copy notes").is_none());
+    // Pressing F1 while the build report is open switches modals instead of stacking them.
+    window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    settle(&mut window);
+    window.get_by_label("Copy notes");
+    window.key_press(Key::F1);
+    window.run_steps(4);
+    window.get_by_label("Fit to window");
+    assert!(window.query_by_label("Copy notes").is_none());
+    window.key_press(Key::Escape);
+    window.run_steps(4);
+    assert!(window.query_by_label("Fit to window").is_none());
     let project = window.state().project().unwrap();
     for path in [&exe, &dat] {
         let error = fission_mfa::reconstruct::reconstruct_to_file(project, path).unwrap_err();

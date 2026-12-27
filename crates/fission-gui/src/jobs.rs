@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fission_core::Project;
+use fission_core::export::{sanitize_file_stem, write_file_atomic};
 use fission_core::format::format_frame_events;
 use fission_mfa::view::ProjectView;
 
@@ -17,9 +18,19 @@ use crate::command::Export;
 pub enum Outcome {
     /// The user picked a file to open.
     Chosen(PathBuf),
-    Source(PathBuf, Box<ProjectView>),
-    OpenFailed(PathBuf, String),
+    Source {
+        id: u64,
+        source: Box<ProjectView>,
+        path: PathBuf,
+        took: Duration,
+    },
+    OpenFailed {
+        id: u64,
+        path: PathBuf,
+        error: String,
+    },
     Opened {
+        id: u64,
         project: Box<Project>,
         path: PathBuf,
         took: Duration,
@@ -29,12 +40,15 @@ pub enum Outcome {
     Failed(String),
 }
 
+#[cfg(test)]
 pub type ProjectPicker = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
 
 pub struct Jobs {
     ctx: egui::Context,
     sender: Sender<Outcome>,
     receiver: Receiver<Outcome>,
+    next_open_id: u64,
+    #[cfg(test)]
     pub project_picker: ProjectPicker,
 }
 
@@ -45,6 +59,8 @@ impl Jobs {
             ctx: ctx.clone(),
             sender,
             receiver,
+            next_open_id: 0,
+            #[cfg(test)]
             project_picker: Arc::new(choose_project_path),
         }
     }
@@ -65,9 +81,13 @@ impl Jobs {
     }
 
     pub fn save_project(&self, project: Arc<Project>) {
+        #[cfg(test)]
         let pick = Arc::clone(&self.project_picker);
         self.run(move || {
+            #[cfg(test)]
             let path = pick(project.package().container().source_path());
+            #[cfg(not(test))]
+            let path = choose_project_path(project.package().container().source_path());
             Some(Outcome::Built(
                 path.map(|path| {
                     fission_mfa::reconstruct::reconstruct_to_file(&project, &path)
@@ -90,39 +110,61 @@ impl Jobs {
         });
     }
 
-    pub fn open(&self, path: PathBuf) {
+    pub fn open(&mut self, path: PathBuf) -> u64 {
+        let id = self.next_open_id;
+        self.next_open_id += 1;
         self.run(move || {
+            let start = Instant::now();
             if ProjectView::matches(&path) {
                 return Some(match ProjectView::open(&path) {
-                    Ok(source) => Outcome::Source(path, Box::new(source)),
-                    Err(error) => Outcome::OpenFailed(path, error.to_string()),
+                    Ok(source) => Outcome::Source {
+                        id,
+                        source: Box::new(source),
+                        path,
+                        took: start.elapsed(),
+                    },
+                    Err(error) => Outcome::OpenFailed {
+                        id,
+                        path,
+                        error: error.to_string(),
+                    },
                 });
             }
-            let start = Instant::now();
             Some(match Project::open(&path) {
                 Ok(project) => Outcome::Opened {
+                    id,
                     project: Box::new(project),
                     path,
                     took: start.elapsed(),
                 },
-                Err(error) => Outcome::OpenFailed(path, error.to_string()),
+                Err(error) => Outcome::OpenFailed {
+                    id,
+                    path,
+                    error: error.to_string(),
+                },
             })
         });
+        id
     }
 
-    /// Encodes `export`, asks where to put it, and saves it there.
+    /// Validates `export`, asks where to put it, encodes the payload, and writes it atomically.
     pub fn export(&self, project: &Arc<Project>, export: Export) {
         let project = Arc::clone(project);
         self.run(move || {
-            let (file_name, data) = match encode(&project, export) {
-                Ok(encoded) => encoded,
+            let prepared = match prepare(&project, export) {
+                Ok(prepared) => prepared,
                 Err(error) => return Some(Outcome::Failed(format!("Couldn't export: {error}"))),
             };
             let path = rfd::FileDialog::new()
                 .set_title("Save as")
-                .set_file_name(file_name)
+                .set_file_name(prepared.file_name())
                 .save_file()?;
-            Some(match std::fs::write(&path, data) {
+            let data = match prepared.encode(&project) {
+                Ok(data) => data,
+                Err(error) => return Some(Outcome::Failed(format!("Couldn't export: {error}"))),
+            };
+            let protected = project.protected_paths();
+            Some(match write_file_atomic(&path, &data, &protected, true) {
                 Ok(()) => Outcome::Saved(path),
                 Err(error) => Outcome::Failed(format!("Couldn't save {}: {error}", name(&path))),
             })
@@ -138,24 +180,94 @@ fn choose_project_path(source: &Path) -> Option<PathBuf> {
         .save_file()
 }
 
-/// Suggested file name and contents of an export.
-fn encode(project: &Project, export: Export) -> Result<(String, Vec<u8>), String> {
+/// Validated export with its suggested filename, encoded only after the user confirms a path.
+enum PreparedExport {
+    Deferred { file_name: String, export: Export },
+    Ready { file_name: String, data: Vec<u8> },
+}
+
+impl PreparedExport {
+    fn file_name(&self) -> &str {
+        match self {
+            Self::Deferred { file_name, .. } | Self::Ready { file_name, .. } => file_name,
+        }
+    }
+
+    fn encode(self, project: &Project) -> Result<Vec<u8>, String> {
+        let text = |e: fission_core::error::FissionError| e.to_string();
+        match self {
+            Self::Ready { data, .. } => Ok(data),
+            Self::Deferred { export, .. } => match export {
+                Export::Image(index) => {
+                    let image = project.decode_image_by_index(index).map_err(text)?;
+                    image.to_png_bytes().map_err(text)
+                }
+                Export::Sound(index) => {
+                    let sound = project.decode_sound_by_index(index).map_err(text)?;
+                    Ok(sound.data)
+                }
+                Export::Events(index) => format_frame_events(project, index)
+                    .map(String::into_bytes)
+                    .ok_or_else(|| "the frame doesn't exist".into()),
+                Export::Shader(index) => {
+                    let shader = project
+                        .shaders()
+                        .iter()
+                        .find(|s| s.index == index)
+                        .ok_or("the shader doesn't exist")?;
+                    match (&shader.source, shader.bytecode.first()) {
+                        (Some(source), _) => Ok(source.clone().into_bytes()),
+                        (None, Some(code)) => Ok(code.clone()),
+                        (None, None) => Err("the shader has no code".into()),
+                    }
+                }
+                Export::Chunk(index) => {
+                    let chunk = project
+                        .package()
+                        .chunks()
+                        .get(index)
+                        .ok_or("the chunk doesn't exist")?;
+                    let data = project.package().read_chunk(chunk).map_err(text)?;
+                    Ok(data.into_owned())
+                }
+            },
+        }
+    }
+}
+
+/// Validates the target index and computes the suggested filename before opening the save dialog.
+fn prepare(project: &Project, export: Export) -> Result<PreparedExport, String> {
     let text = |e: fission_core::error::FissionError| e.to_string();
     match export {
         Export::Image(index) => {
-            let image = project.decode_image_by_index(index).map_err(text)?;
-            let png = image.to_png_bytes().map_err(text)?;
-            Ok((format!("image_{:05}.png", image.handle), png))
+            let entry = project
+                .image_entries()
+                .get(index)
+                .ok_or("the image doesn't exist")?;
+            Ok(PreparedExport::Deferred {
+                file_name: format!("image_{:05}.png", entry.handle),
+                export,
+            })
         }
         Export::Sound(index) => {
+            // Extension is detected from the sound's header bytes.
             let sound = project.decode_sound_by_index(index).map_err(text)?;
-            let stem = safe_file_stem(&sound.name);
-            Ok((format!("{stem}.{}", sound.extension), sound.data))
+            let stem = sanitize_file_stem(&sound.name);
+            Ok(PreparedExport::Ready {
+                file_name: format!("{stem}.{}", sound.extension),
+                data: sound.data,
+            })
         }
         Export::Events(index) => {
-            let sheet = format_frame_events(project, index).ok_or("the frame doesn't exist")?;
-            let stem = safe_file_stem(&project.frames()[index].name);
-            Ok((format!("{index:02}_{stem}.txt"), sheet.into_bytes()))
+            let frame = project
+                .frames()
+                .get(index)
+                .ok_or("the frame doesn't exist")?;
+            let stem = sanitize_file_stem(&frame.name);
+            Ok(PreparedExport::Deferred {
+                file_name: format!("{index:02}_{stem}.txt"),
+                export,
+            })
         }
         Export::Shader(index) => {
             let shader = project
@@ -164,39 +276,29 @@ fn encode(project: &Project, export: Export) -> Result<(String, Vec<u8>), String
                 .find(|s| s.index == index)
                 .ok_or("the shader doesn't exist")?;
             let label = shader.label();
-            let stem = safe_file_stem(label.strip_suffix(".fx").unwrap_or(&label));
-            match (&shader.source, shader.bytecode.first()) {
-                (Some(source), _) => Ok((format!("{stem}.fx"), source.clone().into_bytes())),
-                (None, Some(code)) => Ok((format!("{stem}.dxbc"), code.clone())),
-                (None, None) => Err("the shader has no code".into()),
-            }
+            let stem = sanitize_file_stem(label.strip_suffix(".fx").unwrap_or(&label));
+            let ext = match (&shader.source, shader.bytecode.first()) {
+                (Some(_), _) => "fx",
+                (None, Some(_)) => "dxbc",
+                (None, None) => return Err("the shader has no code".into()),
+            };
+            Ok(PreparedExport::Deferred {
+                file_name: format!("{stem}.{ext}"),
+                export,
+            })
         }
         Export::Chunk(index) => {
-            let chunk = &project.package().chunks()[index];
-            let data = project.package().read_chunk(chunk).map_err(text)?;
-            Ok((
-                format!("{index:03}_{:04x}_{}.bin", chunk.id, chunk.name),
-                data.into_owned(),
-            ))
+            let chunk = project
+                .package()
+                .chunks()
+                .get(index)
+                .ok_or("the chunk doesn't exist")?;
+            let stem = sanitize_file_stem(chunk.name);
+            Ok(PreparedExport::Deferred {
+                file_name: format!("{index:03}_{:04x}_{stem}.bin", chunk.id),
+                export,
+            })
         }
-    }
-}
-
-fn safe_file_stem(name: &str) -> String {
-    let stem: String = name
-        .trim()
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let stem = stem.trim().trim_start_matches('.');
-    if stem.is_empty() {
-        "unnamed".into()
-    } else {
-        stem.into()
     }
 }
 
@@ -206,16 +308,4 @@ pub fn name(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::safe_file_stem;
-
-    #[test]
-    fn exported_names_cannot_leave_the_folder() {
-        assert_eq!(safe_file_stem("../../etc/passwd"), "_.._etc_passwd");
-        assert_eq!(safe_file_stem("  a:b\n "), "a_b");
-        assert_eq!(safe_file_stem("..."), "unnamed");
-    }
 }

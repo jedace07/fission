@@ -103,7 +103,7 @@ fn query_bar(ui: &mut Ui, cx: &mut Cx<'_>) {
 
 /// Everything the query could be about, to pick from while it is empty.
 fn suggestions(ui: &mut Ui, cx: &mut Cx<'_>) {
-    let project = cx.project.clone();
+    let project = cx.project;
     // The query to run and how it is listed.
     let options: Vec<(String, String)> = match cx.place.query_kind {
         QueryKind::Text => {
@@ -128,10 +128,10 @@ fn suggestions(ui: &mut Ui, cx: &mut Cx<'_>) {
             .map(|s| (s.handle.to_string(), s.name.clone()))
             .collect(),
         QueryKind::GlobalValue => (0..project.global_values().len())
-            .map(|i| (i.to_string(), global_name(&project, i, true)))
+            .map(|i| (i.to_string(), global_name(project, i, true)))
             .collect(),
         QueryKind::GlobalString => (0..project.global_strings().len())
-            .map(|i| (i.to_string(), global_name(&project, i, false)))
+            .map(|i| (i.to_string(), global_name(project, i, false)))
             .collect(),
     };
     if options.is_empty() {
