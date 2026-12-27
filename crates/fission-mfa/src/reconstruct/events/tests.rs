@@ -1,7 +1,12 @@
-use fission_core::ast::{Event, FrameEvents, ParameterValue};
+use fission_core::ast::{
+    END_CHILD_EVENTS, Event, FrameEvents, INHERIT_SELECTION, ParameterValue, QUALIFIER_BIT,
+    ScalarValue,
+};
 use fission_core::format::{EventRowKind, event_rows};
 use fission_core::parse::events::parse_event_block;
 
+use super::lower::literal;
+use super::wire::read_ace;
 use super::*;
 
 const TIMER: (i16, i16) = (-4, -4);
@@ -182,7 +187,7 @@ fn merged_tests_are_split_and_follow_their_condition() {
 
 #[test]
 fn setting_both_coordinates_becomes_two_actions() {
-    let x = literal(22, 0, Scalar::Int(8));
+    let x = literal(22, 0, ScalarValue::Int(8));
     let both = [parameter(22, &x.data), parameter(22, &x.data)];
     let (converted, _) = convert_sheet(&[event(
         0,
@@ -209,7 +214,7 @@ fn rebuilt_event_preserves_filters_coordinate_order_and_effects() {
         1,
         &Operands::Parameters(&[parameter(68, &packed)]),
     );
-    let coord = |n| parameter(22, &literal(22, 0, Scalar::Int(n)).data);
+    let coord = |n| parameter(22, &literal(22, 0, ScalarValue::Int(n)).data);
     let raw = event(
         0,
         &[pick],
@@ -266,7 +271,7 @@ fn numbered_loops_get_names() {
 
 #[test]
 fn qualifiers_are_numbered_after_the_objects() {
-    let qualifier = QUALIFIER as i16 | 0x0E;
+    let qualifier = QUALIFIER_BIT as i16 | 0x0E;
     let test = || ace((2, -3), qualifier, 0, NOTHING);
     let (converted, _) = convert_sheet(&[
         event(0, &[test()], &[]),
@@ -313,7 +318,7 @@ fn groups_and_child_events_keep_their_nesting() {
         ),
         event(0, &[marker(TIMER)], &[marker(RUN_CHILD_EVENTS)]),
         event(CHILD, &[marker(INHERIT_SELECTION), marker(TIMER)], &[]),
-        event(CHILD, &[marker(CHILDREN_END)], &[]),
+        event(CHILD, &[marker(END_CHILD_EVENTS)], &[]),
         event(0, &[marker(GROUP_END)], &[]),
         event(0, &[marker(TIMER)], &[]),
     ]);
@@ -403,6 +408,23 @@ fn oversized_events_are_reported() {
     let mut out = Vec::new();
     assert!(!write_event(&raw, false, 0, 0, &mut out));
     assert_eq!(out, [0; 0]);
+
+    // A single parameter exceeding i16::MAX must also bail cleanly without overflowing.
+    let huge = RawEvent {
+        actions: vec![Ace {
+            object_type: 2,
+            num: 63,
+            parameters: vec![Parameter {
+                code: 64,
+                data: vec![0; 33_000],
+            }],
+            ..Ace::default()
+        }],
+        ..RawEvent::default()
+    };
+    assert!(!write_event(&huge, false, 0, 0, &mut out));
+    assert_eq!(out, [0; 0]);
+
     notes.add("once");
     notes.add("once");
     assert_eq!(notes.into_vec(), ["once"]);

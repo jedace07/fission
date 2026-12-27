@@ -6,9 +6,8 @@ use fission_core::chunks::chunk_id;
 use fission_core::error::Result;
 use fission_core::reader::ByteReader;
 
-use super::frames::missing;
-use super::notes::Notes;
 use super::objects::extension_title;
+use super::{Notes, missing};
 use crate::codec::{Binary, Blob, OptionEntry, Options, Text};
 use crate::object::{Variable, VariableValue};
 use crate::{Extension, Header, PlayerControls, Settings};
@@ -70,7 +69,7 @@ pub(super) fn settings(project: &Project, notes: &mut Notes) -> Result<Settings>
         let text = data.and_then(|b| ByteReader::new(&b).read_cstr(true).ok());
         Ok(optional(text.as_deref()))
     };
-    let (display_flags, graphic_flags) = window_flags(project)?;
+    let (display_flags, graphic_flags) = window_flags(project);
     if !project.binary_files().is_empty() {
         notes.add(
             "embedded files are only listed. The editor looks for them where they were on the \
@@ -99,7 +98,7 @@ pub(super) fn settings(project: &Project, notes: &mut Notes) -> Result<Settings>
             .iter()
             .map(|file| file.name.as_str().into())
             .collect(),
-        players: players(project)?,
+        players: players(app),
         menu: Blob(
             package
                 .read_chunk_by_id(chunk_id::MENU_BAR)?
@@ -155,11 +154,11 @@ const NO_MENU_IMAGE: [u32; 2] = [0xFFFE, 0];
 
 /// The display and graphic flags. Only the bits that are known from comparing projects with their
 /// games depend on the game.
-fn window_flags(project: &Project) -> Result<(u32, u32)> {
+fn window_flags(project: &Project) -> (u32, u32) {
     const DISPLAY: u32 = 0x30;
     const GRAPHIC: u32 = 0x0021_4880;
     let Some(app) = project.app_header() else {
-        return Ok((DISPLAY, GRAPHIC));
+        return (DISPLAY, GRAPHIC);
     };
     let bit = |set: bool, flag: u32| if set { flag } else { 0 };
     let display = DISPLAY
@@ -167,55 +166,41 @@ fn window_flags(project: &Project) -> Result<(u32, u32)> {
         | bit(app.flags & 0x0100 != 0, 0x40)
         | bit(app.flags & 0x0080 == 0, 0x80)
         | bit(app.new_flags & 0x0020 != 0, 0x0200);
-    let options = extended_header(project)?.map_or(0, |[options, ..]| options);
+    let options = project.extended_header().map_or(0, |[options, ..]| options);
     let graphic = GRAPHIC
         | bit(app.flags & 0x0400 != 0, 0x01)
         | bit(app.flags & 0x0008 != 0, 0x02)
         | bit(options & 0x0800_0000 != 0, 0x0040_0000)
         | bit(app.other_flags & 0x8000 != 0, 0x1000_0000)
         | bit(project.summary().plus, 0x2000_0000);
-    Ok((display, graphic))
-}
-
-fn extended_header(project: &Project) -> Result<Option<[u32; 3]>> {
-    let data = project
-        .package()
-        .read_chunk_by_id(chunk_id::EXTENDED_HEADER)?;
-    Ok(data.and_then(|b| Binary::read(&mut ByteReader::new(&b)).ok()))
+    (display, graphic)
 }
 
 /// Settings that the project stores after its frames.
-pub(super) fn options(project: &Project) -> Result<Options> {
+pub(super) fn options(project: &Project) -> Options {
     /// Set by the compiler.
     const GAME_ONLY: u32 = 0x0280;
-    let entry = extended_header(project)?.map(|[_, _, options]| OptionEntry {
-        id: 0x30,
-        data: Blob((options & !GAME_ONLY).to_le_bytes().to_vec()),
-    });
-    Ok(Options(entry.into_iter().collect()))
+    let entry = project
+        .extended_header()
+        .map(|[_, _, options]| OptionEntry {
+            id: 0x30,
+            data: Blob((options & !GAME_ONLY).to_le_bytes().to_vec()),
+        });
+    Options(entry.into_iter().collect())
 }
 
-/// The keys of the four players, which the header stores as a type and eight keys each.
-fn players(project: &Project) -> Result<Vec<PlayerControls>> {
-    const CONTROL_TYPES: usize = 24;
+/// The keys of the four players, read from `AppHeader`.
+fn players(app: &fission_core::ast::AppHeader) -> Vec<PlayerControls> {
     const PROJECT_KEYS: usize = 16;
-    let header = project
-        .package()
-        .read_chunk_by_id(chunk_id::APP_HEADER)?
-        .unwrap_or_default();
-    let mut r = ByteReader::new(&header);
-    r.seek(CONTROL_TYPES)?;
-    let types: [u16; 4] = Binary::read(&mut r)?;
-    types
-        .into_iter()
-        .map(|control_type| {
-            let keys: [u16; 8] = Binary::read(&mut r)?;
-            let mut keys: Vec<_> = keys.map(u32::from).into();
+    app.player_controls
+        .iter()
+        .map(|control| {
+            let mut keys: Vec<_> = control.keys.map(u32::from).into();
             keys.resize(PROJECT_KEYS, 0);
-            Ok(PlayerControls {
-                control_type: control_type.into(),
+            PlayerControls {
+                control_type: control.control_type.into(),
                 keys,
-            })
+            }
         })
         .collect()
 }

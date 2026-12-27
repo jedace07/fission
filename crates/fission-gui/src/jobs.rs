@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use fission_core::Project;
 use fission_core::format::format_frame_events;
-use fission_mfa::view::SourceProject;
+use fission_mfa::view::ProjectView;
 
 use crate::command::Export;
 
@@ -17,7 +17,7 @@ use crate::command::Export;
 pub enum Outcome {
     /// The user picked a file to open.
     Chosen(PathBuf),
-    Source(PathBuf, Box<SourceProject>),
+    Source(PathBuf, Box<ProjectView>),
     OpenFailed(PathBuf, String),
     Opened {
         project: Box<Project>,
@@ -92,8 +92,8 @@ impl Jobs {
 
     pub fn open(&self, path: PathBuf) {
         self.run(move || {
-            if SourceProject::matches(&path) {
-                return Some(match SourceProject::open(&path) {
+            if ProjectView::matches(&path) {
+                return Some(match ProjectView::open(&path) {
                     Ok(source) => Outcome::Source(path, Box::new(source)),
                     Err(error) => Outcome::OpenFailed(path, error.to_string()),
                 });

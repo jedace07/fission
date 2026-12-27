@@ -8,8 +8,8 @@ use fission_core::parse::objects::{
 };
 use fission_core::reader::ByteReader;
 
+use super::Notes;
 use super::banks::Icons;
-use super::notes::Notes;
 use crate::codec::{Binary, Blob, OptionEntry, Options, Text};
 use crate::object::{
     Animation, Backdrop, Common, Counter, Direction, ExtensionModule, ExtensionObject, Movement,
@@ -39,7 +39,7 @@ impl ObjectConverter<'_> {
         /// Tells the runtime not to unload the object's images, or similar. Not in projects.
         const GAME_ONLY: u16 = 0x40;
         const EDITOR_ONLY: u16 = 0x20;
-        let Some(body) = self.body(raw)? else {
+        let Some((body, flags)) = self.body(raw)? else {
             self.notes.add(&format!(
                 "objects of type {} have an unknown layout in projects and were left out",
                 raw.object_type
@@ -59,25 +59,26 @@ impl ObjectConverter<'_> {
             anti_aliasing: 0,
             flags: u32::from(raw.flags & !GAME_ONLY | EDITOR_ONLY),
             icon: self.icons.for_image(self.project, image.map(u32::from))?,
-            options: self.options(raw),
+            options: self.options(raw, flags),
             body,
         }))
     }
 
-    fn body(&mut self, raw: &RawObject) -> Result<Option<ObjectBody>> {
+    fn body(&mut self, raw: &RawObject) -> Result<Option<(ObjectBody, u32)>> {
         let data = raw.common.as_slice();
         Ok(Some(match raw.object_type {
-            0 => ObjectBody::QuickBackdrop(quick_backdrop(data)?),
-            1 => ObjectBody::Backdrop(backdrop(data)?),
+            0 => (ObjectBody::QuickBackdrop(quick_backdrop(data)?), 0),
+            1 => (ObjectBody::Backdrop(backdrop(data)?), 0),
             object_type => {
                 let offsets = CommonOffsets::read(data)?;
-                let common = || common(raw, &offsets).map(Box::new);
+                let (common, flags) = common(raw, &offsets)?;
+                let common = Box::new(common);
                 let block = |offset: usize| data.get(offset..).filter(|_| offset > 0);
                 let display = block(offsets.display);
-                match object_type {
-                    2 => ObjectBody::Active(common()?, animations(block(offsets.animations))?),
-                    3 => ObjectBody::Text(common()?, paragraphs(display)?),
-                    5 | 6 => ObjectBody::PlayerCounter(common()?, player_counter(display)?),
+                let body = match object_type {
+                    2 => ObjectBody::Active(common, animations(block(offsets.animations))?),
+                    3 => ObjectBody::Text(common, paragraphs(display)?),
+                    5 | 6 => ObjectBody::PlayerCounter(common, player_counter(display)?),
                     7 => {
                         let (counter, digits) = counter(block(offsets.counter), display)?;
                         if digits != 0 {
@@ -86,7 +87,7 @@ impl ObjectConverter<'_> {
                                  them, because the way projects store this is not known",
                             );
                         }
-                        ObjectBody::Counter(common()?, counter)
+                        ObjectBody::Counter(common, counter)
                     }
                     9 => {
                         let (body, has_file) = sub_application(display)?;
@@ -94,7 +95,7 @@ impl ObjectConverter<'_> {
                             self.notes
                                 .add("sub-applications that open another file have lost its name");
                         }
-                        ObjectBody::SubApplication(common()?, body)
+                        ObjectBody::SubApplication(common, body)
                     }
                     32.. => {
                         let extension = ExtensionObject {
@@ -102,10 +103,11 @@ impl ObjectConverter<'_> {
                             module: self.module(object_type),
                             data: extension_data(block(offsets.extension).unwrap_or_default())?,
                         };
-                        ObjectBody::Extension(common()?, extension)
+                        ObjectBody::Extension(common, extension)
                     }
                     _ => return Ok(None),
-                }
+                };
+                (body, flags)
             }
         }))
     }
@@ -125,7 +127,7 @@ impl ObjectConverter<'_> {
         }
     }
 
-    fn options(&mut self, raw: &RawObject) -> Options {
+    fn options(&mut self, raw: &RawObject, flags: u32) -> Options {
         let mut options = Vec::new();
         let mut add = |id: u8, data: Vec<u8>| {
             options.push(OptionEntry {
@@ -151,7 +153,6 @@ impl ObjectConverter<'_> {
             );
             add(0x2D, data);
         }
-        let flags = initial_flags(raw);
         if flags != 0 {
             let flags: Vec<_> = (0..32 - flags.leading_zeros())
                 .map(|n| Variable {
@@ -199,7 +200,10 @@ pub(super) fn write_shader(
 
 /// The game does not have the names that extensions go by in the editor.
 pub(super) fn extension_title(file: &str) -> &str {
-    file.strip_suffix(".mfx").unwrap_or(file)
+    file.len()
+        .checked_sub(4)
+        .filter(|&n| file.is_char_boundary(n) && file[n..].eq_ignore_ascii_case(".mfx"))
+        .map_or(file, |n| &file[..n])
 }
 
 fn quick_backdrop(data: &[u8]) -> Result<QuickBackdrop> {
@@ -267,7 +271,7 @@ fn backdrop(data: &[u8]) -> Result<Backdrop> {
     })
 }
 
-fn common(raw: &RawObject, offsets: &CommonOffsets) -> Result<Common> {
+fn common(raw: &RawObject, offsets: &CommonOffsets) -> Result<(Common, u32)> {
     /// Set on every object in games and on none in projects.
     const GAME_ONLY: u32 = 0x0004_0000;
     const GAME_ONLY_NEW: u16 = 0x04;
@@ -289,22 +293,26 @@ fn common(raw: &RawObject, offsets: &CommonOffsets) -> Result<Common> {
         let data = data.get(offset..).filter(|_| offset > 0);
         data.map(transition).transpose()
     };
-    Ok(Common {
-        flags,
-        new_flags: u32::from(if raw.object_type == 2 {
-            new_flags
-        } else {
-            new_flags & !GAME_ONLY_NEW
-        }),
-        background_color,
-        qualifiers,
-        values: values(data, offsets.values)?.0,
-        strings: strings(data, offsets.strings)?,
-        movements: movements(data, offsets.movements)?,
-        behaviors: Vec::new(),
-        fade_in: fade(fade_in)?,
-        fade_out: fade(fade_out)?,
-    })
+    let (values, initial_flags) = values(data, offsets.values)?;
+    Ok((
+        Common {
+            flags,
+            new_flags: u32::from(if raw.object_type == 2 {
+                new_flags
+            } else {
+                new_flags & !GAME_ONLY_NEW
+            }),
+            background_color,
+            qualifiers,
+            values,
+            strings: strings(data, offsets.strings)?,
+            movements: movements(data, offsets.movements)?,
+            behaviors: Vec::new(),
+            fade_in: fade(fade_in)?,
+            fade_out: fade(fade_out)?,
+        },
+        initial_flags,
+    ))
 }
 
 /// Alterable Values and the bits of the Alterable Flags.
@@ -326,15 +334,6 @@ fn values(data: &[u8], offset: usize) -> Result<(Vec<Variable>, u32)> {
     Ok((values, r.read_u32()?))
 }
 
-fn initial_flags(raw: &RawObject) -> u32 {
-    if raw.object_type < 2 {
-        return 0;
-    }
-    CommonOffsets::read(&raw.common)
-        .and_then(|offsets| values(&raw.common, offsets.values))
-        .map_or(0, |(_, flags)| flags)
-}
-
 fn strings(data: &[u8], offset: usize) -> Result<Vec<Variable>> {
     let mut r = ByteReader::new(data);
     if offset == 0 {
@@ -353,7 +352,7 @@ fn strings(data: &[u8], offset: usize) -> Result<Vec<Variable>> {
 }
 
 /// Reads a terminated string without changing its code units.
-pub(super) fn read_wide(r: &mut ByteReader<'_>) -> Result<Text> {
+fn read_wide(r: &mut ByteReader<'_>) -> Result<Text> {
     let mut units = Vec::new();
     loop {
         match r.read_u16()? {

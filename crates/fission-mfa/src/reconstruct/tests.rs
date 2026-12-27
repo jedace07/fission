@@ -3,6 +3,11 @@ use super::*;
 #[test]
 fn application_icons_are_stored_upside_down_with_a_mask() {
     let mut data = vec![0; 40];
+    data[0..4].copy_from_slice(&40u32.to_le_bytes());
+    data[4..8].copy_from_slice(&16i32.to_le_bytes());
+    data[8..12].copy_from_slice(&32i32.to_le_bytes());
+    data[12..14].copy_from_slice(&1u16.to_le_bytes());
+    data[14..16].copy_from_slice(&8u16.to_le_bytes());
     let mut colors = vec![0; 1024];
     colors[4..8].copy_from_slice(&[10, 20, 30, 0]);
     data.extend(colors);

@@ -7,13 +7,11 @@
 mod banks;
 mod events;
 mod frames;
-mod notes;
 mod objects;
 mod settings;
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::Path;
 
 use fission_core::Project;
@@ -21,6 +19,7 @@ use fission_core::assets::DecodedImage;
 use fission_core::ast::ShaderAlias;
 use fission_core::chunks::chunk_id;
 use fission_core::error::{FissionError, Result};
+use fission_core::export::write_file_atomic;
 use fission_core::parse::objects::{RawObject, read_objects};
 use fission_core::reader::ByteReader;
 
@@ -28,9 +27,28 @@ use crate::codec::Text;
 use crate::object::Object;
 use crate::{FrameEntry, Mfa};
 use banks::Icons;
-use frames::{FrameConverter, frame_chunks, missing, used_objects};
-use notes::Notes;
+use frames::{FrameConverter, frame_chunks, used_objects};
 use objects::ObjectConverter;
+
+/// Unique reconstruction notes in the order they were recorded.
+#[derive(Default)]
+pub(super) struct Notes(Vec<String>);
+
+impl Notes {
+    pub(super) fn add(&mut self, note: &str) {
+        if !self.0.iter().any(|existing| existing == note) {
+            self.0.push(note.to_owned());
+        }
+    }
+
+    pub(super) fn into_vec(self) -> Vec<String> {
+        self.0
+    }
+}
+
+pub(super) fn missing(what: &str) -> FissionError {
+    FissionError::NotFound(what.to_owned())
+}
 
 #[derive(Debug)]
 pub struct Reconstruction {
@@ -41,18 +59,6 @@ pub struct Reconstruction {
 
 /// Saves a rebuilt project, replacing an existing destination after confirmation.
 pub fn reconstruct_to_file(project: &Project, output: &Path) -> Result<Vec<String>> {
-    if !output.try_exists()? {
-        return reconstruct_to_new_file(project, output);
-    }
-    let container = project.package().container();
-    let target = output.canonicalize()?;
-    for input in [container.source_path(), container.data_path()] {
-        if target == input.canonicalize()? {
-            return Err(FissionError::Unsupported(
-                "the output can't replace the game or its data file".into(),
-            ));
-        }
-    }
     save(project, output, true)
 }
 
@@ -62,6 +68,20 @@ pub fn reconstruct_to_new_file(project: &Project, output: &Path) -> Result<Vec<S
 }
 
 fn save(project: &Project, output: &Path, replace: bool) -> Result<Vec<String>> {
+    let protected = project.protected_paths();
+    // Fail fast before doing the reconstruction work if the destination is a protected input.
+    if output.try_exists()? {
+        let target = output.canonicalize()?;
+        for input in protected {
+            if let Ok(input_path) = input.canonicalize()
+                && target == input_path
+            {
+                return Err(FissionError::Unsupported(
+                    "the output can't replace the game or its data file".into(),
+                ));
+            }
+        }
+    }
     let Reconstruction { mfa, notes } = reconstruct(project)?;
     let bytes = mfa.to_bytes();
     if u32::try_from(bytes.len()).is_err() {
@@ -69,22 +89,8 @@ fn save(project: &Project, output: &Path, replace: bool) -> Result<Vec<String>> 
             "the project would be larger than 4 GiB".into(),
         ));
     }
-    write_project(output, &bytes, replace)?;
+    write_file_atomic(output, &bytes, &protected, replace)?;
     Ok(notes)
-}
-
-fn write_project(output: &Path, bytes: &[u8], replace: bool) -> Result<()> {
-    // Replace the directory entry so even a hard link cannot truncate mapped data.
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    if replace {
-        file.persist(output)
-    } else {
-        file.persist_noclobber(output)
-    }
-    .map_err(|e| e.error)?;
-    Ok(())
 }
 
 /// Builds a project that has the contents of a compiled game.
@@ -134,7 +140,7 @@ pub fn reconstruct(project: &Project) -> Result<Reconstruction> {
         .zip(chunks)
         .map(|(frame, chunk)| converter.convert(frame, &package.read_chunk(chunk)?, &mut notes))
         .collect::<Result<_>>()?;
-    let unused = objects.len() - used_objects(&frames).len();
+    let unused = objects.len().saturating_sub(used_objects(&frames).len());
     if unused > 0 {
         notes.add(&format!(
             "objects that no frame uses were left out ({unused}), since projects store objects in \
@@ -159,7 +165,7 @@ pub fn reconstruct(project: &Project) -> Result<Reconstruction> {
                 .into_iter()
                 .map(|frame| FrameEntry::Frame(Box::new(frame)))
                 .collect(),
-            options: settings::options(project)?,
+            options: settings::options(project),
         },
         notes: notes.into_vec(),
     })
@@ -308,7 +314,17 @@ fn application_icons(project: &Project, icons: &mut Icons) -> Result<Vec<u32>> {
 fn decode_app_icon(data: &[u8]) -> Result<DecodedImage> {
     const SIZE: usize = 16;
     let mut r = ByteReader::new(data);
-    r.skip(40)?;
+    let header_size = r.read_u32()?;
+    let width = r.read_i32()?;
+    let height = r.read_i32()?;
+    let _planes = r.read_u16()?;
+    let bpp = r.read_u16()?;
+    if header_size < 40 || width != SIZE as i32 || !matches!(height, 16 | 32) || bpp != 8 {
+        return Err(FissionError::Unsupported(
+            "unexpected application icon bitmap format".into(),
+        ));
+    }
+    r.seek(header_size as usize)?;
     let colors = r.read_bytes(1024)?;
     let pixels = r.read_bytes(SIZE * SIZE)?;
     let mask = r.read_bytes(SIZE * 2).unwrap_or(&[0; SIZE * 2]);
@@ -337,7 +353,7 @@ mod tests;
 
 #[cfg(test)]
 mod save_tests {
-    use super::write_project;
+    use fission_core::export::write_file_atomic;
     use std::fs;
 
     #[test]
@@ -345,10 +361,10 @@ mod save_tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("new.mfa");
         fs::write(&output, b"another writer").unwrap();
-        assert!(write_project(&output, b"rebuilt", false).is_err());
+        assert!(write_file_atomic(&output, b"rebuilt", &[], false).is_err());
         assert_eq!(fs::read(&output).unwrap(), b"another writer");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        write_project(&output, b"rebuilt", true).unwrap();
+        write_file_atomic(&output, b"rebuilt", &[], true).unwrap();
         assert_eq!(fs::read(output).unwrap(), b"rebuilt");
     }
 
@@ -356,9 +372,9 @@ mod save_tests {
     #[test]
     fn new_file_preserves_dangling_symlinks() {
         let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("link.mfa");
-        std::os::unix::fs::symlink("missing.mfa", &output).unwrap();
-        assert!(write_project(&output, b"rebuilt", false).is_err());
-        assert!(output.is_symlink());
+        let link = dir.path().join("link.mfa");
+        std::os::unix::fs::symlink("missing.mfa", &link).unwrap();
+        assert!(write_file_atomic(&link, b"rebuilt", &[], false).is_err());
+        assert!(link.is_symlink());
     }
 }

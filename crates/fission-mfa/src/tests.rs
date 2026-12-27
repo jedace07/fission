@@ -295,7 +295,7 @@ fn preserves_real_projects() {
         let _ = view.format_global_events();
         for frame in view.frames() {
             let _ = view.format_events(frame);
-            events += frame.sheet.events.events.len();
+            events += frame.frame.events.events.len();
             for behavior in &frame.behaviors {
                 let sheet = behavior.sheet.as_ref();
                 let sheet = sheet.unwrap_or_else(|e| panic!("{}: {e}", path.display()));

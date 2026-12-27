@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use fission_core::Project;
 use fission_core::format::format_event;
 use fission_core::xref::XrefTarget;
-use fission_mfa::view::SourceProject;
+use fission_mfa::view::ProjectView;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -238,14 +238,13 @@ impl FissionServer {
         let project_id = format!("proj-{id_num}");
 
         let path = std::path::Path::new(&args.path);
-        let (session, response) = if SourceProject::matches(path) {
-            let source = SourceProject::open(path)
+        let (session, response) = if ProjectView::matches(path) {
+            let source = ProjectView::open(path)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
             let total: usize = source
-                .view
                 .frames()
                 .iter()
-                .map(|f| f.sheet.events.events.len())
+                .map(|f| f.frame.events.events.len())
                 .sum();
             let response = json!({
                 "project_id": project_id,
@@ -255,7 +254,7 @@ impl FissionServer {
                     "source_path": path,
                     "build": source.build,
                     "frame_count": source.frame_count,
-                    "readable_frames": source.view.frames().len(),
+                    "readable_frames": source.frames().len(),
                 },
                 "total_event_count": total,
             });
@@ -346,14 +345,11 @@ impl FissionServer {
         };
         let text = if let Some(index) = args.frame_index {
             let frame = source
-                .view
-                .frames()
-                .iter()
-                .find(|f| f.frame.index == index)
+                .frame(index)
                 .ok_or_else(|| McpError::invalid_params("Missing or unreadable frame", None))?;
-            Some(source.view.format_events(frame))
+            Some(source.format_events(frame))
         } else {
-            source.view.format_global_events()
+            source.format_global_events()
         };
         json_ok(&json!({"pseudocode":text}))
     }

@@ -6,7 +6,7 @@ use std::path::Path;
 use fission_core::ace::{AceDatabase, FIRST_EXTENSION_TYPE};
 use fission_core::ast::{
     AlterableString, AlterableValue, ExtensionInfo, Frame as CoreFrame, FrameEvents, FrameInstance,
-    FrameLayer, ObjectInfo, ScalarValue, builtin_object_type_name,
+    FrameLayer, ObjectInfo, QUALIFIER_BIT, ScalarValue, builtin_object_type_name, is_qualifier,
 };
 use fission_core::chunks::ParseContext;
 use fission_core::error::{FissionError, Result};
@@ -18,38 +18,12 @@ use crate::frame::Frame;
 use crate::object::{Object, ObjectBody, Variable, VariableValue};
 use crate::{FrameEntry, Mfa};
 
-/// Marks an object number as a qualifier, the way compiled games do.
-const QUALIFIER: u16 = 0x8000;
-
-/// Metadata and readable sheets for a desktop or server session.
-pub struct SourceProject {
+/// A `.mfa` project with its metadata and decoded event sheets.
+#[derive(Debug)]
+pub struct ProjectView {
     pub name: String,
     pub build: u32,
     pub frame_count: usize,
-    pub view: ProjectView,
-}
-
-impl SourceProject {
-    #[must_use]
-    pub fn matches(path: &Path) -> bool {
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mfa"))
-    }
-
-    pub fn open(path: &Path) -> Result<Self> {
-        let mfa = Mfa::open(path)?;
-        Ok(Self {
-            name: mfa.header.name.to_string(),
-            build: mfa.header.build,
-            frame_count: mfa.frames.len(),
-            view: ProjectView::new(&mfa, None)?,
-        })
-    }
-}
-
-/// A project with its event sheets decoded.
-#[derive(Debug)]
-pub struct ProjectView {
     ace_db: AceDatabase,
     global_values: Vec<Option<String>>,
     global_strings: Vec<Option<String>>,
@@ -60,15 +34,24 @@ pub struct ProjectView {
     global_events: Option<Result<SheetView>>,
 }
 
-/// A frame together with the objects it uses.
+/// A frame together with the objects and behaviors it uses.
+///
+/// [`frame.events`](CoreFrame::events) holds the decoded frame event sheet directly.
 #[derive(Debug)]
 pub struct FrameView {
-    /// Everything but the events, which are in `sheet`.
     pub frame: CoreFrame,
     /// Sorted by handle.
     pub objects: Vec<ObjectInfo>,
-    pub sheet: SheetView,
+    /// Objects referenced only inside events, plus comment texts.
+    pub sheet: SheetMeta,
     pub behaviors: Vec<BehaviorView>,
+}
+
+impl FrameView {
+    #[must_use]
+    pub fn object(&self, handle: u16) -> Option<&ObjectInfo> {
+        find_object(&self.objects, handle)
+    }
 }
 
 /// Events that belong to an object.
@@ -80,9 +63,9 @@ pub struct BehaviorView {
     pub sheet: Result<SheetView>,
 }
 
+/// Side-table metadata for an event sheet (event-only objects and comments).
 #[derive(Debug, Default)]
-pub struct SheetView {
-    pub events: FrameEvents,
+pub struct SheetMeta {
     /// Objects that only the events know, by name and type. Sorted by handle, and none of the
     /// handles occurs in the frame.
     pub event_objects: Vec<ObjectInfo>,
@@ -90,7 +73,26 @@ pub struct SheetView {
     pub comments: HashMap<u16, String>,
 }
 
+#[derive(Debug, Default)]
+pub struct SheetView {
+    pub events: FrameEvents,
+    pub meta: SheetMeta,
+}
+
 impl ProjectView {
+    /// True when `path` has an `.mfa` extension (case-insensitive).
+    #[must_use]
+    pub fn matches(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mfa"))
+    }
+
+    /// Opens an `.mfa` file and decodes its readable frames and event sheets.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mfa = Mfa::open(path)?;
+        Self::new(&mfa, None)
+    }
+
     /// Extensions are named by the schemas that `fission-core` knows and, because projects only
     /// refer to their extensions, by the `.mfx` files in `extension_folder`.
     pub fn new(mfa: &Mfa, extension_folder: Option<&Path>) -> Result<Self> {
@@ -126,6 +128,9 @@ impl ProjectView {
                 .collect::<Vec<_>>()
         };
         Ok(Self {
+            name: mfa.header.name.to_string(),
+            build: mfa.header.build,
+            frame_count: mfa.frames.len(),
             ace_db: AceDatabase::from_folder(&extensions, extension_folder)?,
             global_values: names(&mfa.settings.global_values),
             global_strings: names(&mfa.settings.global_strings),
@@ -159,6 +164,16 @@ impl ProjectView {
         self.global_events.as_ref()
     }
 
+    /// Resolves names in the global events sheet.
+    #[must_use]
+    pub fn global_names<'a>(&'a self, sheet: &'a SheetView) -> impl Names + 'a {
+        SheetNames {
+            project: self,
+            objects: &[],
+            meta: &sheet.meta,
+        }
+    }
+
     /// Decompiles the events that run in every frame.
     #[must_use]
     pub fn format_global_events(&self) -> Option<String> {
@@ -172,24 +187,29 @@ impl ProjectView {
         &self.frames
     }
 
+    /// Finds a readable frame by its zero-based position in the project.
+    #[must_use]
+    pub fn frame(&self, index: usize) -> Option<&FrameView> {
+        self.frames.iter().find(|f| f.frame.index == index)
+    }
+
     /// Resolves names in a frame's event sheet.
     #[must_use]
     pub fn names<'a>(&'a self, frame: &'a FrameView) -> impl Names + 'a {
         SheetNames {
             project: self,
             objects: &frame.objects,
-            sheet: &frame.sheet,
+            meta: &frame.sheet,
         }
     }
 
     /// Decompiles the event sheet of `frame` and the behaviors of its objects.
     #[must_use]
     pub fn format_events(&self, frame: &FrameView) -> String {
-        let sheet = &frame.sheet;
-        let mut out = frame_heading(&frame.frame, sheet.events.events.len());
-        out += &self.format_sheet(&frame.objects, sheet);
+        let mut out = frame_heading(&frame.frame, frame.frame.events.events.len());
+        out += &self.format_sheet(&frame.objects, &frame.sheet, &frame.frame.events);
         for behavior in &frame.behaviors {
-            let owner = find_object(&frame.objects, behavior.object);
+            let owner = frame.object(behavior.object);
             let title = format!(
                 "Behavior {:?} of {:?}",
                 behavior.name,
@@ -211,19 +231,24 @@ impl ProjectView {
             Ok(sheet) => format!(
                 "// {title} ({} events)\n{}",
                 sheet.events.events.len(),
-                self.format_sheet(objects, sheet)
+                self.format_sheet(objects, &sheet.meta, &sheet.events)
             ),
             Err(e) => format!("// {title} (unreadable: {e})\n"),
         }
     }
 
-    fn format_sheet(&self, objects: &[ObjectInfo], sheet: &SheetView) -> String {
+    fn format_sheet(
+        &self,
+        objects: &[ObjectInfo],
+        meta: &SheetMeta,
+        events: &FrameEvents,
+    ) -> String {
         let names = SheetNames {
             project: self,
             objects,
-            sheet,
+            meta,
         };
-        format_sheet(&names, &sheet.events)
+        format_sheet(&names, events)
     }
 }
 
@@ -231,8 +256,12 @@ impl FrameView {
     fn new(index: usize, frame: &Frame) -> Self {
         let mut objects: Vec<_> = frame.objects.iter().map(object_info).collect();
         objects.sort_by_key(|o| o.handle);
-        let first_free = objects.last().map_or(0, |o| o.handle.saturating_add(1));
-        let sheet = &frame.events;
+        let first_free = objects
+            .last()
+            .and_then(|o| o.handle.checked_add(1))
+            .filter(|&h| !is_qualifier(h))
+            .unwrap_or(0);
+        let sheet_data = &frame.events;
         let behaviors = frame
             .objects
             .iter()
@@ -250,6 +279,13 @@ impl FrameView {
                 })
             })
             .collect();
+        let sheet = SheetView::new(
+            sheet_data.events(),
+            sheet_data.objects(),
+            sheet_data.comments(),
+            first_free,
+            None,
+        );
         Self {
             frame: CoreFrame {
                 index,
@@ -285,16 +321,10 @@ impl FrameView {
                         parent_handle: i.parent as i16,
                     })
                     .collect(),
-                events: FrameEvents::default(),
+                events: sheet.events,
             },
             objects,
-            sheet: SheetView::new(
-                sheet.events(),
-                sheet.objects(),
-                sheet.comments(),
-                first_free,
-                None,
-            ),
+            sheet: sheet.meta,
             behaviors,
         }
     }
@@ -323,11 +353,14 @@ impl SheetView {
         owner: Option<u16>,
     ) -> Self {
         let mut sheet = Self {
-            comments: comments
-                .iter()
-                .map(|c| (c.id as u16, c.text.to_string()))
-                .collect(),
-            ..Self::default()
+            events: FrameEvents::default(),
+            meta: SheetMeta {
+                event_objects: Vec::new(),
+                comments: comments
+                    .iter()
+                    .map(|c| (c.id as u16, c.text.to_string()))
+                    .collect(),
+            },
         };
         parse_event_block(
             events,
@@ -335,22 +368,25 @@ impl SheetView {
             &mut sheet.events,
         );
 
-        let event_objects = &mut sheet.event_objects;
+        let event_objects = &mut sheet.meta.event_objects;
         let mut unlisted = |object| {
-            let handle = first_free.saturating_add(event_objects.len() as u16);
+            let offset = u16::try_from(event_objects.len()).ok()?;
+            let handle = first_free
+                .checked_add(offset)
+                .filter(|&h| !is_qualifier(h))?;
             event_objects.push(event_object_info(object, handle));
-            handle
+            Some(handle)
         };
         let handles: HashMap<u16, u16> = objects
             .iter()
-            .map(|object| {
+            .filter_map(|object| {
                 let handle = match object.target {
-                    EventTarget::Object { object, .. } => object as u16,
-                    EventTarget::Qualifier(number) => QUALIFIER | number,
+                    EventTarget::Object { object, .. } => Some(object as u16),
+                    EventTarget::Qualifier(number) => Some(QUALIFIER_BIT | number),
                     EventTarget::Icon(_) => unlisted(object),
-                    EventTarget::Owner => owner.unwrap_or_else(|| unlisted(object)),
-                };
-                (object.handle as u16, handle)
+                    EventTarget::Owner => owner.or_else(|| unlisted(object)),
+                }?;
+                Some((object.handle as u16, handle))
             })
             .collect();
         let renumber = |handle| handles.get(&handle).copied().unwrap_or(handle);
@@ -445,7 +481,7 @@ fn find_object(objects: &[ObjectInfo], handle: u16) -> Option<&ObjectInfo> {
 struct SheetNames<'a> {
     project: &'a ProjectView,
     objects: &'a [ObjectInfo],
-    sheet: &'a SheetView,
+    meta: &'a SheetMeta,
 }
 
 impl Names for SheetNames<'_> {
@@ -454,7 +490,7 @@ impl Names for SheetNames<'_> {
     }
 
     fn object(&self, handle: u16) -> Option<&ObjectInfo> {
-        find_object(self.objects, handle).or_else(|| find_object(&self.sheet.event_objects, handle))
+        find_object(self.objects, handle).or_else(|| find_object(&self.meta.event_objects, handle))
     }
 
     fn global_value(&self, index: usize) -> Option<&str> {
@@ -482,6 +518,6 @@ impl Names for SheetNames<'_> {
     }
 
     fn comment(&self, id: u16) -> Option<&str> {
-        self.sheet.comments.get(&id).map(String::as_str)
+        self.meta.comments.get(&id).map(String::as_str)
     }
 }

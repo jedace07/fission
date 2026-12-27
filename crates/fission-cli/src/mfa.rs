@@ -169,7 +169,7 @@ fn frames(project: &ProjectView) {
             f.layers.len(),
             view.objects.len(),
             f.instances.len(),
-            view.sheet.events.events.len(),
+            f.events.events.len(),
             f.name
         );
     }

@@ -13,7 +13,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use rayon::prelude::*;
 
-use super::notes::Notes;
+use super::Notes;
 use crate::bank::{Font, Image, ImageBank, ImageHeader, Palette, PaletteColors, Sound};
 use crate::codec::{Blob, read_all};
 

@@ -1,6 +1,6 @@
 //! Read-only project sheets. Object handles belong to individual frames.
 use eframe::egui::{self, Ui};
-use fission_mfa::view::SourceProject;
+use fission_mfa::view::ProjectView;
 
 #[derive(Default)]
 enum Page {
@@ -10,26 +10,26 @@ enum Page {
 }
 
 pub struct Reader {
-    source: SourceProject,
+    source: ProjectView,
     page: Page,
     text: String,
 }
 
 impl Reader {
-    pub fn new(source: SourceProject) -> Self {
+    pub fn new(source: ProjectView) -> Self {
         let mut reader = Self {
             source,
             page: Page::Globals,
             text: String::new(),
         };
-        if reader.source.view.global_events().is_none() && !reader.source.view.frames().is_empty() {
+        if reader.source.global_events().is_none() && !reader.source.frames().is_empty() {
             reader.page = Page::Frame(0);
         }
         reader.refresh();
         reader
     }
     fn refresh(&mut self) {
-        let view = &self.source.view;
+        let view = &self.source;
         self.text = match self.page {
             Page::Globals => view
                 .format_global_events()
@@ -38,7 +38,7 @@ impl Reader {
         };
     }
     pub fn show(&mut self, ui: &mut Ui) {
-        let view = &self.source.view;
+        let view = &self.source;
         let mut next = None;
         egui::Panel::left("project_frames")
             .default_size(230.0)
@@ -77,14 +77,14 @@ impl Reader {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Page::Frame(i) = self.page {
-                    let f = &self.source.view.frames()[i];
+                    let f = &self.source.frames()[i];
                     ui.heading(&f.frame.name);
                     ui.label(format!(
                         "{} × {} · {} objects · {} events",
                         f.frame.width,
                         f.frame.height,
                         f.objects.len(),
-                        f.sheet.events.events.len()
+                        f.frame.events.events.len()
                     ));
                 }
                 if ui.button("Copy sheet").clicked() {

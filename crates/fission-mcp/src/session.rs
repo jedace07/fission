@@ -3,18 +3,18 @@ use fission_core::{
     ast::{Frame, FrameEvents, ObjectInfo},
     format::format_event,
 };
-use fission_mfa::view::{FrameView, SourceProject};
+use fission_mfa::view::{FrameView, ProjectView};
 use rmcp::ErrorData as McpError;
 use std::sync::Arc;
 
 pub enum Session {
     Game(Arc<Project>),
-    Source(String, Box<SourceProject>),
+    Source(String, Box<ProjectView>),
 }
 
 pub enum Sheet<'a> {
     Game(&'a Project, &'a Frame),
-    Source(&'a SourceProject, &'a FrameView),
+    Source(&'a ProjectView, &'a FrameView),
 }
 
 impl Session {
@@ -28,7 +28,7 @@ impl Session {
             .chain(
                 source
                     .into_iter()
-                    .flat_map(|p| p.view.frames().iter().map(move |f| Sheet::Source(p, f))),
+                    .flat_map(|p| p.frames().iter().map(move |f| Sheet::Source(p, f))),
             )
     }
 
@@ -49,25 +49,18 @@ impl<'a> Sheet<'a> {
         }
     }
     pub fn events(&self) -> &'a FrameEvents {
-        match self {
-            Self::Game(_, f) => &f.events,
-            Self::Source(_, f) => &f.sheet.events,
-        }
+        &self.frame().events
     }
     pub fn object(&self, handle: u16) -> Option<&'a ObjectInfo> {
         match self {
             Self::Game(p, _) => p.object_by_handle(handle),
-            Self::Source(_, f) => f
-                .objects
-                .binary_search_by_key(&handle, |o| o.handle)
-                .ok()
-                .map(|i| &f.objects[i]),
+            Self::Source(_, f) => f.object(handle),
         }
     }
     pub fn render(&self, event: &fission_core::ast::Event) -> String {
         match self {
             Self::Game(p, _) => format_event(*p, event),
-            Self::Source(p, f) => format_event(&p.view.names(f), event),
+            Self::Source(p, f) => format_event(&p.names(f), event),
         }
     }
 }

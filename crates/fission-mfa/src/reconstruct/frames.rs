@@ -1,62 +1,73 @@
 //! Converts frames.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fission_core::Project;
 use fission_core::ast::{Frame as GameFrame, FrameInstance};
-use fission_core::chunks::{ChunkEntry, chunk_id, decode_chunk_payload, scan_chunks};
-use fission_core::error::{FissionError, Result};
+use fission_core::chunks::{ChunkEntry, ParseContext, chunk_id, decode_chunk_payload, scan_chunks};
+use fission_core::error::Result;
 use fission_core::reader::ByteReader;
 
+use super::Notes;
 use super::events::{Lookup, convert};
-use super::notes::Notes;
 use super::objects::{transition, write_shader};
 use crate::codec::{Binary, Blob, OptionEntry, Options, Text};
 use crate::frame::{Folder, Frame, Instance, Layer};
 use crate::object::{Object, Transition};
 
-/// Decoded parts of a frame by chunk id.
-struct Chunks<'a>(HashMap<u16, Cow<'a, [u8]>>);
+/// Lazily-decoded sub-chunks of a frame, indexed by chunk ID without decompressing unused ones.
+struct Chunks<'a> {
+    frame: &'a [u8],
+    ctx: &'a ParseContext,
+    entries: HashMap<u16, ChunkEntry>,
+}
 
 impl<'a> Chunks<'a> {
-    fn read(project: &Project, frame: &'a [u8]) -> Result<Self> {
-        let ctx = project.package().context();
-        let decode = |chunk: &ChunkEntry| {
-            decode_chunk_payload(frame, chunk, ctx).map(|payload| (chunk.id, payload))
-        };
-        let chunks = scan_chunks(frame, 0)?;
-        chunks
-            .iter()
+    fn scan(project: &'a Project, frame: &'a [u8]) -> Result<Self> {
+        let entries = scan_chunks(frame, 0)?
+            .into_iter()
             .filter(|c| c.id != chunk_id::LAST)
-            .map(decode)
-            .collect::<Result<_>>()
-            .map(Self)
+            .map(|c| (c.id, c))
+            .collect();
+        Ok(Self {
+            frame,
+            ctx: project.package().context(),
+            entries,
+        })
     }
 
-    fn get(&self, id: u16) -> Option<&[u8]> {
-        self.0.get(&id).map(AsRef::as_ref)
+    fn get(&self, id: u16) -> Result<Option<Cow<'a, [u8]>>> {
+        let Some(entry) = self.entries.get(&id) else {
+            return Ok(None);
+        };
+        Ok(Some(decode_chunk_payload(self.frame, entry, self.ctx)?))
     }
 
     fn transition(&self, id: u16) -> Result<Option<Transition>> {
-        self.get(id).map(transition).transpose()
+        self.get(id)?.as_deref().map(transition).transpose()
     }
 
     /// Copies a chunk that has the same content in projects.
-    fn copy(&self, id: u16, default: &[u8]) -> Vec<u8> {
-        self.get(id).unwrap_or(default).to_vec()
+    fn copy(&self, id: u16, default: &[u8]) -> Result<Vec<u8>> {
+        Ok(self
+            .get(id)?
+            .map_or_else(|| default.to_vec(), Cow::into_owned))
+    }
+
+    fn palette(&self) -> Result<Vec<u32>> {
+        let Some(data) = self.get(chunk_id::FRAME_PALETTE)? else {
+            return Ok(vec![0; 256]);
+        };
+        let mut r = ByteReader::new(&data);
+        r.skip(4)?; // version, number of colors
+        (0..256).map(|_| r.read_u32()).collect()
     }
 }
 
 /// The color table of a frame.
 pub(super) fn palette(project: &Project, frame: &[u8]) -> Result<Vec<u32>> {
-    let chunks = Chunks::read(project, frame)?;
-    let Some(data) = chunks.get(chunk_id::FRAME_PALETTE) else {
-        return Ok(vec![0; 256]);
-    };
-    let mut r = ByteReader::new(data);
-    r.skip(4)?; // version, number of colors
-    (0..256).map(|_| r.read_u32()).collect()
+    Chunks::scan(project, frame)?.palette()
 }
 
 pub(super) struct FrameConverter<'a> {
@@ -78,10 +89,11 @@ impl FrameConverter<'_> {
     ) -> Result<Frame> {
         /// Flags of a new frame. How the settings of a frame are stored is not known.
         const FLAGS: u32 = 0x0104;
-        let chunks = Chunks::read(self.project, data)?;
+        let chunks = Chunks::scan(self.project, data)?;
         let first_free = self.objects.keys().last().map_or(0, |handle| handle + 1);
+        let events_chunk = chunks.get(chunk_id::FRAME_EVENTS)?;
         let events = convert(
-            chunks.get(chunk_id::FRAME_EVENTS).unwrap_or_default(),
+            events_chunk.as_deref().unwrap_or_default(),
             self.project.package().context(),
             self,
             first_free,
@@ -89,13 +101,14 @@ impl FrameConverter<'_> {
         )?;
 
         let mut used = events.objects;
+        let present_objects: HashSet<u16> = frame.instances.iter().map(|i| i.object_info).collect();
         let instances: Vec<_> = frame
             .instances
             .iter()
             .filter(|i| self.objects.contains_key(&i.object_info))
             .map(|i| {
                 used.insert(i.object_info);
-                let (parent_type, parent) = parent(i, frame, &events.created_at);
+                let (parent_type, parent) = parent(i, &present_objects, &events.created_at);
                 used.extend(parent);
                 Instance {
                     x: i.x,
@@ -129,7 +142,7 @@ impl FrameConverter<'_> {
             password: Text::default(),
             demo: Text::default(),
             view_position: [frame.width / 2, frame.height / 2],
-            palette: palette(self.project, data)?,
+            palette: chunks.palette()?,
             stamp_handle: self
                 .stamps
                 .get(&frame.background_color)
@@ -163,22 +176,24 @@ impl FrameConverter<'_> {
         notes: &mut Notes,
     ) -> Result<Options> {
         const DEFAULT_MOVEMENT_TIMER: u32 = 60;
+        let layer_effects_chunk = chunks.get(chunk_id::FRAME_LAYER_EFFECTS)?;
         let mut layer_effects = Vec::new();
         for index in 0..frame.layers.len() {
-            let effects = chunks.get(chunk_id::FRAME_LAYER_EFFECTS);
-            self.layer_effect(effects, index, notes, &mut layer_effects)?;
+            self.layer_effect(
+                layer_effects_chunk.as_deref(),
+                index,
+                notes,
+                &mut layer_effects,
+            )?;
         }
+        let frame_effects_chunk = chunks.get(chunk_id::FRAME_EFFECTS)?;
         let mut frame_effect = Vec::new();
-        self.frame_effect(
-            chunks.get(chunk_id::FRAME_EFFECTS),
-            notes,
-            &mut frame_effect,
-        )?;
+        self.frame_effect(frame_effects_chunk.as_deref(), notes, &mut frame_effect)?;
 
         let mut rect = Vec::new();
         [0, 0, frame.width, frame.height].write(&mut rect);
         let entries = [
-            (0x21, chunks.copy(chunk_id::FRAME_RECT, &rect)),
+            (0x21, chunks.copy(chunk_id::FRAME_RECT, &rect)?),
             (0x23, vec![0xFF; 4]),
             (0x25, layer_effects),
             (0x28, frame_effect),
@@ -188,7 +203,7 @@ impl FrameConverter<'_> {
                 chunks.copy(
                     chunk_id::FRAME_MOVE_TIMER,
                     &DEFAULT_MOVEMENT_TIMER.to_le_bytes(),
-                ),
+                )?,
             ),
             (0x2A, vec![0; 4]),
             (0x2B, vec![0; 4]),
@@ -214,7 +229,7 @@ impl FrameConverter<'_> {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         const RECORD: usize = 20;
-        let Some(effects) = effects else {
+        let Some(effects) = effects.filter(|e| e.len() >= (index + 1) * RECORD) else {
             write_no_effect(out);
             return Ok(());
         };
@@ -259,7 +274,7 @@ const CREATED: u32 = 0x08;
 /// instance is more reliable then.
 fn parent(
     instance: &FrameInstance,
-    frame: &GameFrame,
+    present_objects: &HashSet<u16>,
     created_at: &BTreeMap<u16, u16>,
 ) -> (u32, Option<u16>) {
     if instance.parent_type != RELATIVE_TO_OBJECT as i16 {
@@ -270,7 +285,7 @@ fn parent(
         Some(&parent) if stored == 0 => Some(parent),
         _ => Some(stored),
     };
-    let parent = parent.filter(|p| frame.instances.iter().any(|i| i.object_info == *p));
+    let parent = parent.filter(|p| present_objects.contains(p));
     match parent {
         Some(_) => (RELATIVE_TO_OBJECT, parent),
         None => (RELATIVE_TO_FRAME, None),
@@ -362,10 +377,6 @@ pub(super) fn used_objects(frames: &[Frame]) -> BTreeSet<u32> {
     objects.map(|o| o.handle).collect()
 }
 
-pub(super) fn missing(what: &str) -> FissionError {
-    FissionError::NotFound(what.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,12 +406,13 @@ mod tests {
             ],
             ..GameFrame::default()
         };
+        let present: HashSet<u16> = frame.instances.iter().map(|i| i.object_info).collect();
         let created_at = BTreeMap::from([(106, 9), (107, 5), (108, 0xFFFF)]);
 
         let parents = frame
             .instances
             .iter()
-            .map(|i| parent(i, &frame, &created_at));
+            .map(|i| parent(i, &present, &created_at));
 
         assert_eq!(
             parents.collect::<Vec<_>>(),
