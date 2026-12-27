@@ -236,19 +236,38 @@ impl StoredImage {
         if self.header.graphic_mode == BGR24 {
             return Ok(self);
         }
+        let rgba = self.decode()?.rgba;
+        let [key_r, key_g, key_b, _] = self.header.transparent_color.to_le_bytes();
+        // Fusion 2.5+ compiles color-keyed images to 32-bit BGRA with `INLINE_ALPHA` (0x80)
+        // and no `HAS_ALPHA` (0x10). Preserve color-keyed 24-bit output whenever no pixel needs
+        // partial alpha or collides with the transparent key color.
+        let keep_alpha = match from.alpha {
+            AlphaSource::ColorKey => false,
+            AlphaSource::Plane => true,
+            AlphaSource::Inline => {
+                self.header.flags & PixelLayout::HAS_ALPHA != 0
+                    || rgba.as_chunks::<4>().0.iter().any(|&[r, g, b, a]| {
+                        (a != 0 && a != 255) || (a == 255 && [r, g, b] == [key_r, key_g, key_b])
+                    })
+            }
+        };
         let mut header = self.header;
         header.graphic_mode = BGR24;
         header.flags &= !(PixelLayout::HAS_ALPHA | PixelLayout::INLINE_ALPHA);
-        if from.alpha != AlphaSource::ColorKey {
+        if keep_alpha {
             header.flags |= PixelLayout::HAS_ALPHA;
         }
         let to = header.layout()?;
         let mut pixels = vec![0; to.size()];
         let (colors, plane) = pixels.split_at_mut(to.color_stride() * to.height);
-        let rgba = self.decode()?.rgba;
         for (i, &[r, g, b, alpha]) in rgba.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (i % to.width, i / to.width);
-            colors[y * to.color_stride() + x * 3..][..3].copy_from_slice(&[b, g, r]);
+            let bgr = if !keep_alpha && alpha == 0 {
+                [key_b, key_g, key_r]
+            } else {
+                [b, g, r]
+            };
+            colors[y * to.color_stride() + x * 3..][..3].copy_from_slice(&bgr);
             if !plane.is_empty() {
                 plane[y * to.alpha_stride() + x] = alpha;
             }
@@ -618,7 +637,18 @@ mod tests {
             let before = image.decode().unwrap().rgba;
             let converted = image.into_24_bit().unwrap();
             assert_eq!(converted.header.graphic_mode, 4);
-            assert_eq!(converted.decode().unwrap().rgba, before);
+            let after = converted.decode().unwrap().rgba;
+            for (a, b) in after
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(before.as_chunks::<4>().0)
+            {
+                assert_eq!(a[3], b[3]);
+                if a[3] != 0 {
+                    assert_eq!(a[..3], b[..3]);
+                }
+            }
             converted
         };
         let keyed = convert(0x08, true, [3, 2, 1, 0, 6, 5, 4, 0, 7, 8, 9, 0]);
@@ -627,6 +657,10 @@ mod tests {
         let inline = convert(0x98, true, [3, 2, 1, 255, 0, 64, 128, 128, 0, 0, 0, 0]);
         assert_eq!(inline.header.flags, 0x18);
         assert_eq!(inline.pixels.len(), 32);
+        // Fusion 2.5+ color-keyed image (INLINE_ALPHA without HAS_ALPHA) stays color-keyed 24-bit.
+        let inline_keyed = convert(0x88, true, [3, 2, 1, 255, 6, 5, 4, 255, 0, 0, 0, 0]);
+        assert_eq!(inline_keyed.header.flags, 0x08);
+        assert_eq!(inline_keyed.pixels.len(), 24);
     }
 
     #[test]

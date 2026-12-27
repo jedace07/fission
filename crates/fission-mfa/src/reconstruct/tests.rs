@@ -43,3 +43,59 @@ fn extension_types_are_named_by_their_tag() {
     assert_eq!(names[&33].to_string(), "INI5");
     assert_eq!(names[&2].to_string(), "Sprite");
 }
+
+/// Structural diff between an original author `.mfa` and a reconstructed `.mfa` from its compiled
+/// game:
+///
+/// `FISSION_ORIG_MFA=/abs/orig.mfa FISSION_GAME=/abs/game.exe cargo test -p fission-mfa --release compare_original_and_rebuilt -- --ignored --nocapture`
+#[test]
+#[ignore = "needs FISSION_ORIG_MFA and FISSION_GAME"]
+fn compare_original_and_rebuilt() {
+    let orig_path = std::env::var_os("FISSION_ORIG_MFA").expect("FISSION_ORIG_MFA");
+    let game_path = std::env::var_os("FISSION_GAME").expect("FISSION_GAME");
+    let orig = Mfa::open(&orig_path).expect("open orig mfa");
+    let project = Project::open(&game_path).expect("open compiled game");
+    let rebuilt = reconstruct(&project).expect("reconstruct mfa").mfa;
+
+    assert_eq!(orig.header.format_version, rebuilt.header.format_version);
+    assert_eq!(orig.header.product_version, rebuilt.header.product_version);
+    assert_eq!(orig.header.build, rebuilt.header.build);
+    assert_eq!(orig.fonts, rebuilt.fonts);
+    assert_eq!(orig.sounds.len(), rebuilt.sounds.len());
+    assert_eq!(orig.frames.len(), rebuilt.frames.len());
+
+    let o_img: BTreeMap<u32, _> = orig.images.images.iter().map(|i| (i.handle, i)).collect();
+    let r_img: BTreeMap<u32, _> = rebuilt
+        .images
+        .images
+        .iter()
+        .map(|i| (i.handle, i))
+        .collect();
+    let hdr_diffs = o_img
+        .iter()
+        .filter(|(h, a)| r_img.get(h).is_some_and(|b| a.header != b.header))
+        .count();
+    let aa_diffs: usize = orig
+        .frames
+        .iter()
+        .zip(&rebuilt.frames)
+        .filter_map(|(a, b)| Some((a.frame()?, b.frame()?)))
+        .map(|(fo, fr)| {
+            fo.objects
+                .iter()
+                .filter(|o| {
+                    fr.objects
+                        .iter()
+                        .find(|r| r.object_type == o.object_type && r.name == o.name)
+                        .is_some_and(|r| r.anti_aliasing != o.anti_aliasing)
+                })
+                .count()
+        })
+        .sum();
+    eprintln!(
+        "images: orig={}, rebuilt={}, hdr_diffs={hdr_diffs}; aa_diffs={aa_diffs}",
+        orig.images.images.len(),
+        rebuilt.images.images.len(),
+    );
+    assert_eq!(hdr_diffs, 0, "image headers should match original MFA");
+}

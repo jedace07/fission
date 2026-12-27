@@ -10,7 +10,7 @@ use fission_core::chunks::chunk_id;
 use fission_core::error::Result;
 use fission_core::reader::ByteReader;
 
-use super::objects::extension_title;
+use super::objects::extension_display_name;
 use super::{Notes, missing};
 use crate::codec::{Binary, Blob, OptionEntry, Options, Text};
 use crate::object::{Variable, VariableValue};
@@ -42,6 +42,23 @@ pub(super) fn header(project: &Project) -> Result<Header> {
 
 fn optional(text: Option<&str>) -> Text {
     text.unwrap_or_default().into()
+}
+
+/// Unpacked Fusion 2.5+ builds record the `.dat` path in `TARGET_FILE`; projects build an `.exe`.
+fn build_file(target: Option<&str>) -> Text {
+    let Some(target) = target else {
+        return Text::default();
+    };
+    if let Some(stem) = target
+        .len()
+        .checked_sub(4)
+        .filter(|&n| target.is_char_boundary(n) && target[n..].eq_ignore_ascii_case(".dat"))
+        .map(|n| &target[..n])
+    {
+        format!("{stem}.exe").as_str().into()
+    } else {
+        target.into()
+    }
 }
 
 /// A 16-bit bitmap of 64 by 48 pixels in the first frame's background color.
@@ -94,7 +111,7 @@ pub(super) fn settings(project: &Project, notes: &mut Notes) -> Result<Settings>
         initial_score: app.initial_score,
         initial_lives: app.initial_lives,
         frame_rate: app.frame_rate as u32,
-        build_file: optional(summary.target_filename.as_deref()),
+        build_file: build_file(summary.target_filename.as_deref()),
         // The text of the About box.
         unknown_text4: string(chunk_id::ABOUT)?,
         binary_files: project
@@ -143,7 +160,7 @@ pub(super) fn settings(project: &Project, notes: &mut Notes) -> Result<Settings>
             .map(|extension| Extension {
                 handle: extension.handle as u32,
                 file: extension.module_name().as_str().into(),
-                name: extension_title(&extension.name).into(),
+                name: extension_display_name(project, extension).into(),
                 magic: extension.magic_number as u32,
                 sub_type: extension.sub_type.as_str().into(),
                 reserved: 1,

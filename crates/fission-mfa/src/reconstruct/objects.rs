@@ -39,6 +39,7 @@ impl ObjectConverter<'_> {
     pub(super) fn convert(&mut self, raw: &RawObject) -> Result<Option<Object>> {
         /// Set when the background shows through transparent pixels.
         const TRANSPARENT: u32 = 0x1000_0000;
+        const ANTI_ALIASING: u32 = 0x2000_0000;
         const INK_EFFECT: u32 = 0x0FFF;
         /// Tells the runtime not to unload the object's images, or similar. Not in projects.
         const GAME_ONLY: u16 = 0x40;
@@ -60,7 +61,7 @@ impl ObjectConverter<'_> {
             ink_effect: raw.ink_effect & INK_EFFECT,
             // The editor keeps these settings in the options instead.
             ink_effect_param: 0,
-            anti_aliasing: 0,
+            anti_aliasing: u32::from(raw.ink_effect & ANTI_ALIASING != 0),
             flags: u32::from(raw.flags & !GAME_ONLY | EDITOR_ONLY),
             icon: self.icons.for_image(self.project, image.map(u32::from))?,
             options: self.options(raw, flags),
@@ -124,7 +125,7 @@ impl ObjectConverter<'_> {
             return ExtensionModule::default();
         };
         ExtensionModule {
-            name: extension_title(&extension.name).into(),
+            name: extension_display_name(self.project, extension).into(),
             file: extension.module_name().as_str().into(),
             magic: extension.magic_number as u32,
             sub_type: extension.sub_type.as_str().into(),
@@ -200,6 +201,21 @@ pub(super) fn write_shader(
         parameter.map_or(0, |p| u32::from(p.param_type)).write(out);
         out.extend_from_slice(value);
     }
+}
+
+/// Editor display name for an extension: prefer the ACE schema's title when available, falling
+/// back to the module filename without `.mfx`.
+pub(super) fn extension_display_name<'a>(
+    project: &'a Project,
+    extension: &'a fission_core::ast::ExtensionInfo,
+) -> &'a str {
+    project
+        .ace_db()
+        .extension_schemas()
+        .get(&extension.object_type)
+        .map(|s| s.extension_name.as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| extension_title(&extension.name))
 }
 
 /// The game does not have the names that extensions go by in the editor.
