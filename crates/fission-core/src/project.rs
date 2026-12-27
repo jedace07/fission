@@ -10,17 +10,29 @@ use crate::assets::{
     index_image_bank, index_sound_bank, parse_font_bank, read_image,
 };
 use crate::ast::{
-    AppHeader, BinaryFileEntry, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
+    AppHeader, BinaryFileEntry, Event, ExtensionInfo, Frame, GlobalString, GlobalValue, ObjectInfo,
     ShaderEntry,
 };
 use crate::chunks::{ChunkEncoding, chunk_id};
 use crate::error::{FissionError, Result};
+use crate::format::format_event;
 use crate::parse::{app, frames, objects, shaders};
-use crate::xref::XrefIndex;
+use crate::xref::{XrefHit, XrefIndex};
 use crate::{Package, ProjectSummary};
 
 /// Option in the first field of `ExtendedHeader` that premultiplies images with inline alpha.
 const PREMULTIPLIED_ALPHA: u32 = 0x4000_0000;
+
+/// Summary of an extension's packaging and extracted ACE coverage.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExtensionReport<'a> {
+    pub extension: &'a ExtensionInfo,
+    pub packed_in_exe: bool,
+    pub schema_source: Option<&'a str>,
+    pub conditions: usize,
+    pub actions: usize,
+    pub expressions: usize,
+}
 
 /// Fully parsed Clickteam Fusion project (structure, objects, frames, events, ACE DB, xref index)
 /// with lazy memory-mapped access to raw chunks and asset banks.
@@ -28,6 +40,7 @@ const PREMULTIPLIED_ALPHA: u32 = 0x4000_0000;
 pub struct Project {
     package: Package,
     app_header: Option<AppHeader>,
+    extended_header: Option<[u32; 3]>,
     global_values: Vec<GlobalValue>,
     global_strings: Vec<GlobalString>,
     extensions: Vec<ExtensionInfo>,
@@ -36,12 +49,14 @@ pub struct Project {
     binary_files: Vec<BinaryFileEntry>,
     shaders: Vec<ShaderEntry>,
     frames: Vec<Frame>,
+    frame_by_handle: HashMap<u16, usize>,
     image_bank_range: Option<Range<usize>>,
     image_entries: Vec<ImageEntry>,
     image_by_handle: HashMap<u32, usize>,
     fonts: Vec<FontEntry>,
     sound_bank_range: Option<Range<usize>>,
     sound_entries: Vec<SoundEntry>,
+    sound_by_handle: HashMap<u32, usize>,
     ace_db: AceDatabase,
     xrefs: XrefIndex,
 }
@@ -56,6 +71,21 @@ impl Project {
         let app_header = package
             .read_chunk_by_id(chunk_id::APP_HEADER)?
             .and_then(|b| app::parse_app_header(&b).ok());
+
+        let extended_header = package
+            .read_chunk_by_id(chunk_id::EXTENDED_HEADER)?
+            .and_then(|b| {
+                let (chunks, _) = b.as_chunks::<4>();
+                if chunks.len() >= 3 {
+                    Some([
+                        u32::from_le_bytes(chunks[0]),
+                        u32::from_le_bytes(chunks[1]),
+                        u32::from_le_bytes(chunks[2]),
+                    ])
+                } else {
+                    None
+                }
+            });
 
         let value_names = package
             .read_chunk_by_id(chunk_id::GLOBAL_VALUE_NAMES)?
@@ -117,6 +147,11 @@ impl Project {
             })
             .collect();
         let frames = parsed_frames?;
+        let frame_by_handle = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.handle, i))
+            .collect();
 
         let ace_db = AceDatabase::from_container(package.container(), &extensions);
         let xrefs = XrefIndex::build(&frames);
@@ -128,10 +163,7 @@ impl Project {
             .find(|c| c.id == chunk_id::IMAGE_BANK && c.encoding == ChunkEncoding::Raw);
         let (image_bank_range, image_entries) = if let Some(ch) = image_bank_chunk {
             let range = ch.data_range();
-            let options = package
-                .read_chunk_by_id(chunk_id::EXTENDED_HEADER)?
-                .and_then(|b| Some(u32::from_le_bytes(*b.first_chunk()?)))
-                .unwrap_or_default();
+            let options = extended_header.map_or(0, |[options, ..]| options);
             let entries = index_image_bank(
                 &package.container().bytes()[range.clone()],
                 ctx,
@@ -162,10 +194,12 @@ impl Project {
         } else {
             (None, Vec::new())
         };
+        let sound_by_handle = sound_entries.iter().map(|e| (e.handle, e.index)).collect();
 
         Ok(Self {
             package,
             app_header,
+            extended_header,
             global_values,
             global_strings,
             extensions,
@@ -174,12 +208,14 @@ impl Project {
             binary_files,
             shaders,
             frames,
+            frame_by_handle,
             image_bank_range,
             image_entries,
             image_by_handle,
             fonts,
             sound_bank_range,
             sound_entries,
+            sound_by_handle,
             ace_db,
             xrefs,
         })
@@ -198,6 +234,18 @@ impl Project {
     #[must_use]
     pub const fn app_header(&self) -> Option<&AppHeader> {
         self.app_header.as_ref()
+    }
+
+    #[must_use]
+    pub const fn extended_header(&self) -> Option<[u32; 3]> {
+        self.extended_header
+    }
+
+    /// Source and data paths backed by this project's memory mapping, which must not be overwritten.
+    #[must_use]
+    pub fn protected_paths(&self) -> [&Path; 2] {
+        let container = self.package.container();
+        [container.source_path(), container.data_path()]
     }
 
     #[must_use]
@@ -239,6 +287,44 @@ impl Project {
     #[must_use]
     pub fn frames(&self) -> &[Frame] {
         &self.frames
+    }
+
+    #[must_use]
+    pub fn frame_by_handle(&self, handle: u16) -> Option<&Frame> {
+        let &idx = self.frame_by_handle.get(&handle)?;
+        self.frames.get(idx)
+    }
+
+    #[must_use]
+    pub fn event(&self, frame_index: usize, event_index: usize) -> Option<&Event> {
+        self.frames.get(frame_index)?.events.events.get(event_index)
+    }
+
+    #[must_use]
+    pub fn format_xref_hit(&self, hit: &XrefHit) -> Option<String> {
+        self.event(hit.frame_index, hit.event_index)
+            .map(|ev| format_event(self, ev))
+    }
+
+    #[must_use]
+    pub fn extension_reports(&self) -> Vec<ExtensionReport<'_>> {
+        let schemas = self.ace_db.extension_schemas();
+        self.extensions
+            .iter()
+            .map(|ext| {
+                let mfx = ext.module_name();
+                let packed_in_exe = self.package.container().find_packed_file(&mfx).is_some();
+                let schema = schemas.get(&ext.object_type);
+                ExtensionReport {
+                    extension: ext,
+                    packed_in_exe,
+                    schema_source: schema.map(|s| s.source.as_str()),
+                    conditions: schema.map_or(0, |s| s.conditions.len()),
+                    actions: schema.map_or(0, |s| s.actions.len()),
+                    expressions: schema.map_or(0, |s| s.expressions.len()),
+                }
+            })
+            .collect()
     }
 
     #[must_use]
@@ -305,8 +391,22 @@ impl Project {
     }
 
     #[must_use]
+    pub fn sound_index(&self, handle: u32) -> Option<usize> {
+        self.sound_by_handle.get(&handle).copied()
+    }
+
+    #[must_use]
     pub fn sound_by_handle(&self, handle: u32) -> Option<&SoundEntry> {
-        self.sound_entries.iter().find(|e| e.handle == handle)
+        let &idx = self.sound_by_handle.get(&handle)?;
+        self.sound_entries.get(idx)
+    }
+
+    /// Decodes a single sound entry by Clickteam handle on demand.
+    pub fn decode_sound_by_handle(&self, handle: u32) -> Result<DecodedSound> {
+        let idx = self
+            .sound_index(handle)
+            .ok_or_else(|| FissionError::NotFound(format!("sound handle {handle} not found")))?;
+        self.decode_sound_by_index(idx)
     }
 
     /// Decodes a single sound entry by index on demand from the memory-mapped `SoundBank`.

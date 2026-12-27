@@ -134,7 +134,7 @@ impl Sheet {
             .into_iter()
             .filter_map(|row| {
                 let caption = match row.kind {
-                    EventRowKind::GroupEnd => return None,
+                    EventRowKind::GroupEnd | EventRowKind::Comment(_) => return None,
                     EventRowKind::GroupStart(title) => {
                         return Some(Block {
                             frame,

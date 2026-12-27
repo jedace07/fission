@@ -77,8 +77,6 @@ pub struct Container {
     data_path: PathBuf,
     kind: ContainerKind,
     store: BackingStore,
-    pack_data_offset: Option<usize>,
-    pack_format_version: Option<u32>,
     packed_files: Vec<PackedFileEntry>,
     ccn_header: CcnHeader,
 }
@@ -142,7 +140,7 @@ impl Container {
             )
         } else if bytes.starts_with(b"MFU2") {
             Err(FissionError::InvalidContainer(format!(
-                "'{}' is an editor project (.mfa), not a compiled game; `fission mfa` reads those",
+                "'{}' is an editor project (.mfa), not a compiled game",
                 source_path.display()
             )))
         } else {
@@ -175,8 +173,6 @@ impl Container {
         let mut reader = ByteReader::new(bytes);
         reader.seek(start_offset)?;
 
-        let mut pack_data_offset = None;
-        let mut pack_format_version = None;
         let mut packed_files = Vec::new();
 
         // Check whether PackData precedes the CCN header.
@@ -185,9 +181,7 @@ impl Container {
             .is_ok_and(|m| m == b"PAMU" || m == b"PAME");
 
         if !starts_with_ccn {
-            pack_data_offset = Some(reader.position());
-            let (fmt_ver, entries) = parse_pack_data(&mut reader)?;
-            pack_format_version = Some(fmt_ver);
+            let (_fmt_ver, entries) = parse_pack_data(&mut reader)?;
             packed_files = entries;
         }
 
@@ -199,8 +193,6 @@ impl Container {
             data_path,
             kind,
             store,
-            pack_data_offset,
-            pack_format_version,
             packed_files,
             ccn_header,
         })
@@ -224,16 +216,6 @@ impl Container {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         self.store.as_bytes()
-    }
-
-    #[must_use]
-    pub const fn pack_data_offset(&self) -> Option<usize> {
-        self.pack_data_offset
-    }
-
-    #[must_use]
-    pub const fn pack_format_version(&self) -> Option<u32> {
-        self.pack_format_version
     }
 
     #[must_use]
@@ -308,42 +290,35 @@ fn find_file_ignoring_case(directory: &Path, name: &str) -> Option<PathBuf> {
 
 /// Computes the end of the last PE section on disk (the start of any PE overlay).
 fn pe_overlay_offset(bytes: &[u8]) -> Result<usize> {
+    let invalid = |msg: &str| FissionError::InvalidPe(msg.into());
     if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
-        return Err(FissionError::InvalidPe("missing MZ signature".into()));
+        return Err(invalid("missing MZ signature"));
     }
-    let pe_off = u32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]) as usize;
-    if pe_off + 24 > bytes.len() || &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
-        return Err(FissionError::InvalidPe("missing PE\\0\\0 signature".into()));
+    let mut r = ByteReader::new(bytes);
+    r.seek(60)?;
+    let pe_off = r.read_u32()? as usize;
+    r.seek(pe_off)
+        .map_err(|_| invalid("missing PE\\0\\0 signature"))?;
+    if r.read_bytes(4).ok() != Some(b"PE\0\0") {
+        return Err(invalid("missing PE\\0\\0 signature"));
     }
-
-    let num_sections = u16::from_le_bytes([bytes[pe_off + 6], bytes[pe_off + 7]]) as usize;
-    let opt_hdr_size = u16::from_le_bytes([bytes[pe_off + 20], bytes[pe_off + 21]]) as usize;
-    let sections_start = pe_off + 24 + opt_hdr_size;
-    let sections_end = sections_start + num_sections * 40;
-
-    if sections_end > bytes.len() {
-        return Err(FissionError::InvalidPe("section table truncated".into()));
-    }
+    r.skip(2).map_err(|_| invalid("COFF header truncated"))?;
+    let num_sections = usize::from(r.read_u16().map_err(|_| invalid("COFF header truncated"))?);
+    r.skip(12).map_err(|_| invalid("COFF header truncated"))?;
+    let opt_hdr_size = usize::from(r.read_u16().map_err(|_| invalid("COFF header truncated"))?);
+    r.skip(2).map_err(|_| invalid("COFF header truncated"))?;
+    r.skip(opt_hdr_size)
+        .map_err(|_| invalid("section table truncated"))?;
 
     let mut max_end = 0usize;
-    for i in 0..num_sections {
-        let off = sections_start + i * 40;
-        let raw_size = u32::from_le_bytes([
-            bytes[off + 16],
-            bytes[off + 17],
-            bytes[off + 18],
-            bytes[off + 19],
-        ]) as usize;
-        let raw_ptr = u32::from_le_bytes([
-            bytes[off + 20],
-            bytes[off + 21],
-            bytes[off + 22],
-            bytes[off + 23],
-        ]) as usize;
-        if let Some(end) = raw_ptr.checked_add(raw_size)
-            && end > max_end
-        {
-            max_end = end;
+    for _ in 0..num_sections {
+        let entry = r
+            .read_bytes(40)
+            .map_err(|_| invalid("section table truncated"))?;
+        let raw_size = u32::from_le_bytes([entry[16], entry[17], entry[18], entry[19]]) as usize;
+        let raw_ptr = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]) as usize;
+        if let Some(end) = raw_ptr.checked_add(raw_size) {
+            max_end = max_end.max(end);
         }
     }
 

@@ -1,5 +1,6 @@
 use crate::ast::{
-    AppHeader, BinaryFileEntry, ExtensionInfo, GlobalString, GlobalValue, ScalarValue,
+    AppHeader, BinaryFileEntry, ExtensionInfo, GlobalString, GlobalValue, PlayerControl,
+    ScalarValue,
 };
 use crate::chunks::ParseContext;
 use crate::error::Result;
@@ -20,7 +21,15 @@ pub fn parse_app_header(data: &[u8]) -> Result<AppHeader> {
     let initial_lives = !r.read_i32()?;
 
     // 4 player control types (8 bytes) + 4*8 control keys (64 bytes) = 72 bytes
-    r.skip(72)?;
+    let control_types = [r.read_u16()?, r.read_u16()?, r.read_u16()?, r.read_u16()?];
+    let mut player_controls = [PlayerControl::default(); 4];
+    for (slot, control_type) in player_controls.iter_mut().zip(control_types) {
+        let mut keys = [0u16; 8];
+        for key in &mut keys {
+            *key = r.read_u16()?;
+        }
+        *slot = PlayerControl { control_type, keys };
+    }
 
     let border_color = r.read_u32()?;
     let frame_count = r.read_i32()?;
@@ -45,6 +54,7 @@ pub fn parse_app_header(data: &[u8]) -> Result<AppHeader> {
         window_height,
         initial_score,
         initial_lives,
+        player_controls,
         border_color,
         frame_count,
         frame_rate,

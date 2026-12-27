@@ -1,8 +1,8 @@
+//! Lazy indexing and pixel decoding for `ImageBank` (`0x6666`) and `.mfa` image records.
+
 use std::borrow::Cow;
-use std::io::Read;
 use std::ops::Range;
 
-use flate2::read::ZlibDecoder;
 use lz4_flex::block::decompress as lz4_decompress;
 use serde::Serialize;
 
@@ -11,17 +11,7 @@ use crate::crypto::{looks_like_zlib, zlib_decompress};
 use crate::error::{FissionError, Result};
 use crate::reader::ByteReader;
 
-/// Converts a handle stored in a bank to the one objects and events refer to it by.
-///
-/// From build 284 on, bank handles count from one while references count from zero.
-#[must_use]
-pub fn reference_handle(bank_handle: u32, ctx: &ParseContext) -> u32 {
-    if ctx.product_build >= 284 {
-        bank_handle.wrapping_sub(1)
-    } else {
-        bank_handle
-    }
-}
+use super::reference_handle;
 
 /// Encoding family of an indexed image bank entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,40 +77,6 @@ impl DecodedImage {
         .map_err(|e| FissionError::Decompression(format!("PNG encode failed: {e}")))?;
         Ok(buf)
     }
-}
-
-/// Lightweight offset-indexed entry in `SoundBank` (`0x6668`).
-#[derive(Debug, Clone, Serialize)]
-pub struct SoundEntry {
-    pub index: usize,
-    /// Handle that events refer to this sample by.
-    pub handle: u32,
-    pub name: String,
-    #[serde(skip)]
-    pub checksum: u32,
-    #[serde(skip)]
-    pub references: u32,
-    pub flags: u32,
-    pub name_len: u32,
-    pub decompressed_size: usize,
-    pub offset: usize,
-    pub raw_size: usize,
-}
-
-impl SoundEntry {
-    #[must_use]
-    pub const fn range(&self) -> Range<usize> {
-        self.offset..self.offset + self.raw_size
-    }
-}
-
-/// Decoded sound sample with name, detected audio extension, and raw audio bytes.
-#[derive(Debug, Clone)]
-pub struct DecodedSound {
-    pub handle: u32,
-    pub name: String,
-    pub extension: &'static str,
-    pub data: Vec<u8>,
 }
 
 /// Scans `ImageBank` (`0x6666`) lazily into offset-indexed entries without decompressing pixels.
@@ -250,11 +206,6 @@ pub fn read_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<StoredImage> 
     })
 }
 
-/// Decodes a single indexed image entry from `ImageBank` into RGBA8 pixels.
-pub fn decode_image(bank_bytes: &[u8], entry: &ImageEntry) -> Result<DecodedImage> {
-    read_image(bank_bytes, entry)?.decode()
-}
-
 /// An image of a compiled game with its pixels as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredImage {
@@ -309,25 +260,10 @@ impl StoredImage {
 
 /// Decodes an image record of a `.mfa` project: its handle, header, and pixels.
 pub fn decode_project_image(record: &[u8]) -> Result<DecodedImage> {
-    /// Image flags for run-length encoded pixels of 16 and 24 bits.
-    const RUN_LENGTH: u8 = 0x02 | 0x04;
-    /// Image flag for pixels stored as their size and a zlib stream.
-    const ZLIB: u8 = 0x08;
-
     let mut r = ByteReader::new(record);
     let handle = r.read_u32()?;
     let (header, data) = ImageHeader::read(&mut r)?;
-    let pixels = if header.flags & ZLIB != 0 {
-        let mut r = ByteReader::new(data);
-        let size = r.read_u32()? as usize;
-        Cow::Owned(zlib_decompress(r.remaining_slice(), Some(size))?)
-    } else if header.flags & RUN_LENGTH != 0 {
-        let layout = header.layout()?;
-        Cow::Owned(expand_runs(data, layout.pixel_size(), layout.size())?)
-    } else {
-        Cow::Borrowed(data)
-    };
-    header.decode(handle, false, &pixels)
+    header.decode_project_pixels(handle, data)
 }
 
 /// Expands run-length encoded pixels. A count up to 128 repeats the next pixel, a higher one is
@@ -338,7 +274,12 @@ fn expand_runs(data: &[u8], pixel_size: usize, size: usize) -> Result<Vec<u8>> {
     loop {
         match usize::from(r.read_u8()?) {
             0 => return Ok(pixels),
-            count @ 1..=128 => pixels.extend(r.read_bytes(pixel_size)?.repeat(count)),
+            count @ 1..=128 => {
+                let pixel = r.read_bytes(pixel_size)?;
+                for _ in 0..count {
+                    pixels.extend_from_slice(pixel);
+                }
+            }
             count => pixels.extend_from_slice(r.read_bytes((count - 128) * pixel_size)?),
         }
     }
@@ -380,6 +321,27 @@ impl ImageHeader {
             transparent_color: r.read_u32()?,
         };
         Ok((header, r.read_bytes(data_size)?))
+    }
+
+    /// Decodes `.mfa` image pixels (raw, RLE, or zlib-compressed) directly without copying the
+    /// header + buffer into a temporary record.
+    pub fn decode_project_pixels(&self, handle: u32, data: &[u8]) -> Result<DecodedImage> {
+        /// Image flags for run-length encoded pixels of 16 and 24 bits.
+        const RUN_LENGTH: u8 = 0x02 | 0x04;
+        /// Image flag for pixels stored as their size and a zlib stream.
+        const ZLIB: u8 = 0x08;
+
+        let pixels = if self.flags & ZLIB != 0 {
+            let mut r = ByteReader::new(data);
+            let size = r.read_u32()? as usize;
+            Cow::Owned(zlib_decompress(r.remaining_slice(), Some(size))?)
+        } else if self.flags & RUN_LENGTH != 0 {
+            let layout = self.layout()?;
+            Cow::Owned(expand_runs(data, layout.pixel_size(), layout.size())?)
+        } else {
+            Cow::Borrowed(data)
+        };
+        self.decode(handle, false, &pixels)
     }
 
     fn layout(&self) -> Result<PixelLayout> {
@@ -581,191 +543,9 @@ fn unmultiply(color: u8, alpha: u8) -> u8 {
     ((color * 255 + alpha / 2) / alpha).min(255) as u8
 }
 
-/// Scans `SoundBank` (`0x6668`) lazily into offset-indexed entries. Only the name at the start of
-/// each payload is decompressed.
-pub fn index_sound_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<SoundEntry>> {
-    if bank_bytes.len() < 4 {
-        return Ok(Vec::new());
-    }
-    let mut r = ByteReader::new(bank_bytes);
-    let count = r.read_u32()? as usize;
-    let mut entries = Vec::with_capacity(count.min(16384));
-
-    for index in 0..count {
-        let entry_start = r.position();
-        if r.remaining() < 32 {
-            break;
-        }
-        let handle = reference_handle(r.read_u32()?, ctx);
-        let checksum = r.read_u32()?;
-        let references = r.read_u32()?;
-        let decompressed_size = r.read_u32()? as usize;
-        let flags = r.read_u32()?;
-        let _reserved = r.read_u32()?;
-        let name_len = r.read_u32()?;
-        let comp_size = r.read_u32()? as usize;
-        if comp_size > r.remaining() {
-            break;
-        }
-        let payload = r.read_bytes(comp_size)?;
-        let name = read_sound_name(payload, name_len as usize, ctx)
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("sound_{handle}"));
-
-        entries.push(SoundEntry {
-            index,
-            handle,
-            name,
-            checksum,
-            references,
-            flags,
-            name_len,
-            decompressed_size,
-            offset: entry_start,
-            raw_size: 32 + comp_size,
-        });
-    }
-
-    Ok(entries)
-}
-
-fn read_sound_name(payload: &[u8], name_len: usize, ctx: &ParseContext) -> Option<String> {
-    const MAX_NAME: usize = 1024;
-    if name_len > MAX_NAME {
-        return None;
-    }
-    let len = name_len * if ctx.unicode { 2 } else { 1 };
-    let mut bytes = vec![0; len];
-    if looks_like_zlib(payload) {
-        ZlibDecoder::new(payload).read_exact(&mut bytes).ok()?;
-    } else {
-        bytes.copy_from_slice(payload.get(..len)?);
-    }
-    ByteReader::new(&bytes)
-        .read_fixed_str(name_len, ctx.unicode)
-        .ok()
-}
-
-/// A font that text objects and counters refer to by handle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FontEntry {
-    pub handle: u32,
-    pub face: String,
-    /// Character height in pixels.
-    pub height: u32,
-    /// Weight from 100 to 900, where 400 is regular and 700 is bold.
-    pub weight: u32,
-    pub italic: bool,
-    pub underline: bool,
-    pub strikeout: bool,
-}
-
-/// Reads `FontBank` (`0x6667`), whose entries wrap a Windows `LOGFONT`.
-pub fn parse_font_bank(bank_bytes: &[u8], ctx: &ParseContext) -> Result<Vec<FontEntry>> {
-    let mut r = ByteReader::new(bank_bytes);
-    let count = r.read_u32()? as usize;
-    let mut fonts = Vec::with_capacity(count.min(4096));
-    for _ in 0..count {
-        let handle = reference_handle(r.read_u32()?, ctx);
-        let size = r.read_u32()? as usize;
-        let compressed = r.read_u32()? as usize;
-        let data = zlib_decompress(r.read_bytes(compressed)?, Some(size))?;
-        fonts.push(parse_log_font(&data, handle, ctx)?);
-    }
-    Ok(fonts)
-}
-
-fn parse_log_font(data: &[u8], handle: u32, ctx: &ParseContext) -> Result<FontEntry> {
-    const FACE_CHARS: usize = 32;
-    let mut r = ByteReader::new(data);
-    r.skip(12)?; // checksum, reference count, size
-    let height = r.read_i32()?.unsigned_abs();
-    r.skip(12)?; // width, escapement, orientation
-    let weight = r.read_u32()?;
-    let italic = r.read_u8()? != 0;
-    let underline = r.read_u8()? != 0;
-    let strikeout = r.read_u8()? != 0;
-    r.skip(5)?; // charset, precision, quality, pitch
-    let face = r.read_fixed_str(FACE_CHARS, ctx.unicode)?;
-    Ok(FontEntry {
-        handle,
-        face: face.split('\0').next().unwrap_or_default().to_owned(),
-        height,
-        weight,
-        italic,
-        underline,
-        strikeout,
-    })
-}
-
-/// Decodes a single indexed sound entry from `SoundBank` into its name + audio payload.
-pub fn decode_sound(
-    bank_bytes: &[u8],
-    entry: &SoundEntry,
-    ctx: &ParseContext,
-) -> Result<DecodedSound> {
-    let slice = bank_bytes
-        .get(entry.range())
-        .ok_or_else(|| FissionError::NotFound(format!("sound #{} out of bounds", entry.handle)))?;
-    let payload = &slice[32..];
-    let decoded = if looks_like_zlib(payload) {
-        zlib_decompress(payload, Some(entry.decompressed_size))?
-    } else {
-        payload.to_vec()
-    };
-
-    let name_bytes = entry.name_len as usize * if ctx.unicode { 2 } else { 1 };
-    let audio_data = decoded.get(name_bytes..).unwrap_or(&decoded).to_vec();
-
-    let extension = detect_audio_extension(&audio_data);
-    Ok(DecodedSound {
-        handle: entry.handle,
-        name: entry.name.clone(),
-        extension,
-        data: audio_data,
-    })
-}
-
-/// Some encoders pad the first MPEG frame with a few zero bytes.
-fn starts_with_mpeg_frame(data: &[u8]) -> bool {
-    const MAX_PADDING: usize = 64;
-    let padding = data
-        .iter()
-        .take(MAX_PADDING)
-        .take_while(|b| **b == 0)
-        .count();
-    matches!(data.get(padding..padding + 2), Some([0xFF, b]) if b & 0xE0 == 0xE0)
-}
-
-/// File extension for audio data, or `bin` when the format is not recognized.
-#[must_use]
-pub fn detect_audio_extension(data: &[u8]) -> &'static str {
-    if data.starts_with(b"RIFF") {
-        "wav"
-    } else if data.starts_with(b"OggS") {
-        "ogg"
-    } else if data.starts_with(b"ID3") || starts_with_mpeg_frame(data) {
-        "mp3"
-    } else if data.starts_with(b"fLaC") {
-        "flac"
-    } else if data.starts_with(b"MThd") {
-        "mid"
-    } else {
-        "bin"
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ImageHeader, PixelLayout, StoredImage, detect_audio_extension, expand_runs};
-
-    #[test]
-    fn padded_mpeg_frames_are_mp3() {
-        assert_eq!(detect_audio_extension(&[0xFF, 0xFB, 0xB0]), "mp3");
-        assert_eq!(detect_audio_extension(&[0, 0, 0, 0xFF, 0xFB, 0xB0]), "mp3");
-        assert_eq!(detect_audio_extension(&[0; 80]), "bin");
-        assert_eq!(detect_audio_extension(&[]), "bin");
-    }
+    use super::{ImageHeader, PixelLayout, StoredImage, expand_runs};
 
     /// Every layout stores two rows of three pixels, the last of which is transparent.
     fn decode(mode: u8, flags: u8, pixels: &[u8], premultiplied: bool) -> Vec<u8> {

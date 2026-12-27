@@ -57,27 +57,7 @@ impl<'a> ByteReader<'a> {
         Ok(())
     }
 
-    pub fn skip(&mut self, count: usize) -> Result<()> {
-        let next = self
-            .pos
-            .checked_add(count)
-            .ok_or(FissionError::UnexpectedEof {
-                offset: self.pos,
-                needed: count,
-                remaining: self.remaining(),
-            })?;
-        if next > self.data.len() {
-            return Err(FissionError::UnexpectedEof {
-                offset: self.pos,
-                needed: count,
-                remaining: self.remaining(),
-            });
-        }
-        self.pos = next;
-        Ok(())
-    }
-
-    pub fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+    fn checked_end(&self, len: usize) -> Result<usize> {
         let end = self
             .pos
             .checked_add(len)
@@ -93,6 +73,16 @@ impl<'a> ByteReader<'a> {
                 remaining: self.remaining(),
             });
         }
+        Ok(end)
+    }
+
+    pub fn skip(&mut self, count: usize) -> Result<()> {
+        self.pos = self.checked_end(count)?;
+        Ok(())
+    }
+
+    pub fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        let end = self.checked_end(len)?;
         let slice = &self.data[self.pos..end];
         self.pos = end;
         Ok(slice)
@@ -106,30 +96,12 @@ impl<'a> ByteReader<'a> {
     }
 
     pub fn peek_bytes(&self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or(FissionError::UnexpectedEof {
-                offset: self.pos,
-                needed: len,
-                remaining: self.remaining(),
-            })?;
-        if end > self.data.len() {
-            return Err(FissionError::UnexpectedEof {
-                offset: self.pos,
-                needed: len,
-                remaining: self.remaining(),
-            });
-        }
+        let end = self.checked_end(len)?;
         Ok(&self.data[self.pos..end])
     }
 
     pub fn read_u8(&mut self) -> Result<u8> {
         Ok(self.read_array::<1>()?[0])
-    }
-
-    pub fn read_i8(&mut self) -> Result<i8> {
-        Ok(i8::from_le_bytes(self.read_array::<1>()?))
     }
 
     pub fn read_u16(&mut self) -> Result<u16> {
@@ -148,35 +120,12 @@ impl<'a> ByteReader<'a> {
         Ok(i32::from_le_bytes(self.read_array::<4>()?))
     }
 
-    pub fn read_u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.read_array::<8>()?))
-    }
-
-    pub fn read_i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.read_array::<8>()?))
-    }
-
     pub fn read_f32(&mut self) -> Result<f32> {
         Ok(f32::from_le_bytes(self.read_array::<4>()?))
     }
 
     pub fn read_f64(&mut self) -> Result<f64> {
         Ok(f64::from_le_bytes(self.read_array::<8>()?))
-    }
-
-    pub fn peek_u16(&self) -> Result<u16> {
-        let b = self.peek_bytes(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
-    }
-
-    pub fn peek_i16(&self) -> Result<i16> {
-        let b = self.peek_bytes(2)?;
-        Ok(i16::from_le_bytes([b[0], b[1]]))
-    }
-
-    pub fn peek_u32(&self) -> Result<u32> {
-        let b = self.peek_bytes(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// Reads an exact count of UTF-16LE code units and decodes into a `String`.

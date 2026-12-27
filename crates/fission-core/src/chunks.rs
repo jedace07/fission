@@ -270,12 +270,6 @@ impl ParseContext {
         }
     }
 
-    /// True if this binary is Fusion 2.5 (build >= 280).
-    #[must_use]
-    pub const fn is_fusion_2_5(&self) -> bool {
-        self.product_build >= 280
-    }
-
     /// True if this binary uses Fusion 2.5 build 296+ event/chunk encoding.
     #[must_use]
     pub const fn is_build_296_plus(&self) -> bool {
@@ -290,19 +284,8 @@ pub fn scan_chunks(stream: &[u8], start_offset: usize) -> Result<Vec<ChunkEntry>
     reader.seek(start_offset)?;
 
     let mut entries = Vec::new();
-    let mut past_last = false;
 
     while reader.remaining() >= 8 {
-        if past_last {
-            // Stop cleanly on trailing zero padding after 0x7F7F.
-            if let Ok(peek) = reader.peek_bytes(8)
-                && peek == [0u8; 8]
-            {
-                break;
-            }
-            break;
-        }
-
         let header_offset = reader.position();
         let id = reader.read_u16()?;
         let flag = reader.read_u16()?;
@@ -332,7 +315,7 @@ pub fn scan_chunks(stream: &[u8], start_offset: usize) -> Result<Vec<ChunkEntry>
         });
 
         if id == chunk_id::LAST {
-            past_last = true;
+            break;
         }
     }
 
@@ -397,13 +380,15 @@ pub fn decode_chunk_payload<'a>(
     }
 }
 
-/// Metadata strings extracted during key derivation alongside the verified cipher.
+/// Metadata strings extracted during key derivation alongside the derived cipher.
 #[derive(Debug, Clone)]
 pub struct DerivedKeyInfo {
     pub app_name: Option<String>,
     pub copyright: Option<String>,
     pub editor_filename: Option<String>,
     pub cipher: Option<ChunkCipher>,
+    /// True only when the cipher successfully decoded an encrypted+compressed chunk.
+    pub verified: bool,
 }
 
 /// Derives the `ChunkCipher` for a container from `AppName`, `Copyright`, and `EditorFilename`.
@@ -457,6 +442,7 @@ pub fn derive_cipher(
                 copyright,
                 editor_filename,
                 cipher: Some(primary),
+                verified: true,
             });
         }
         if secondary
@@ -468,6 +454,7 @@ pub fn derive_cipher(
                 copyright,
                 editor_filename,
                 cipher: Some(secondary),
+                verified: true,
             });
         }
         return Err(FissionError::Decryption(format!(
@@ -481,5 +468,6 @@ pub fn derive_cipher(
         copyright,
         editor_filename,
         cipher: Some(primary),
+        verified: false,
     })
 }

@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::ast::{ExpressionData, ExpressionToken, Frame, Parameter, ParameterValue};
+use crate::ast::{
+    ExpressionData, ExpressionToken, Frame, Parameter, ParameterValue, is_object, is_qualifier,
+};
 
 /// Whether a cross-reference reads, writes, invokes, or mentions a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -25,7 +27,7 @@ pub struct XrefHit {
 }
 
 /// Query selector for `XrefIndex::find`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XrefTarget {
     GlobalValue(usize),
     GlobalString(usize),
@@ -34,6 +36,46 @@ pub enum XrefTarget {
     Sample(u16),
     ExtensionAce { object_type: i16, num: i16 },
     StringContains(String),
+}
+
+impl XrefTarget {
+    /// Parses a `(kind, target)` pair shared by CLI and MCP tools.
+    pub fn parse(kind: &str, target: &str) -> std::result::Result<Self, String> {
+        match kind.to_ascii_lowercase().as_str() {
+            "global_value" => {
+                Ok(Self::GlobalValue(target.parse().map_err(
+                    |_| "global_value target must be a non-negative integer",
+                )?))
+            }
+            "global_string" => {
+                Ok(Self::GlobalString(target.parse().map_err(
+                    |_| "global_string target must be a non-negative integer",
+                )?))
+            }
+            "object" => Ok(Self::Object(
+                target
+                    .parse()
+                    .map_err(|_| "object target must be a u16 handle")?,
+            )),
+            "fastloop" => Ok(Self::Fastloop(target.to_owned())),
+            "sample" => Ok(Self::Sample(
+                target
+                    .parse()
+                    .map_err(|_| "sample target must be a u16 handle")?,
+            )),
+            "extension_ace" => {
+                let (ot, num) = target
+                    .split_once(':')
+                    .ok_or("extension_ace target must be 'object_type:num'")?;
+                Ok(Self::ExtensionAce {
+                    object_type: ot.parse().map_err(|_| "invalid object_type integer")?,
+                    num: num.parse().map_err(|_| "invalid num integer")?,
+                })
+            }
+            "string" => Ok(Self::StringContains(target.to_owned())),
+            other => Err(format!("unsupported xref kind '{other}'")),
+        }
+    }
 }
 
 /// Precomputed cross-reference index across all frames and events in a project.
@@ -55,7 +97,7 @@ impl XrefIndex {
         for frame in frames {
             for ev in &frame.events.events {
                 for cnd in &ev.conditions {
-                    if cnd.object_type >= 0 && (cnd.object_info & 0x8000) == 0 {
+                    if cnd.object_type >= 0 && !is_qualifier(cnd.object_info) {
                         idx.push_object(
                             cnd.object_info,
                             hit(
@@ -88,7 +130,7 @@ impl XrefIndex {
                 }
 
                 for act in &ev.actions {
-                    if act.object_type >= 0 && (act.object_info & 0x8000) == 0 {
+                    if act.object_type >= 0 && !is_qualifier(act.object_info) {
                         idx.push_object(
                             act.object_info,
                             hit(
@@ -176,19 +218,35 @@ impl XrefIndex {
         role: XrefRole,
     ) {
         match &p.value {
-            ParameterValue::Object { object_info, .. }
-            | ParameterValue::Create { object_info, .. }
-            | ParameterValue::Shoot { object_info, .. } => {
-                if (*object_info & 0x8000) == 0 {
-                    self.push_object(
-                        *object_info,
-                        hit(
-                            frame,
-                            event_index,
-                            XrefRole::Reference,
-                            format!("param code {}", p.code),
-                        ),
-                    );
+            ParameterValue::Object {
+                object_type,
+                object_info,
+                ..
+            } if *object_type >= 0 => {
+                self.push_param_object(frame, event_index, *object_info, p.code);
+            }
+            ParameterValue::Position(placement) => {
+                if let Some(parent) = placement.relative_to {
+                    self.push_param_object(frame, event_index, parent, p.code);
+                }
+            }
+            ParameterValue::Create {
+                object_info,
+                placement,
+            }
+            | ParameterValue::Shoot {
+                object_info,
+                placement,
+                ..
+            } => {
+                self.push_param_object(frame, event_index, *object_info, p.code);
+                if let Some(parent) = placement.relative_to {
+                    self.push_param_object(frame, event_index, parent, p.code);
+                }
+            }
+            ParameterValue::ObjectScope { object_infos } => {
+                for &object_info in object_infos {
+                    self.push_param_object(frame, event_index, object_info, p.code);
                 }
             }
             // The only operand that names a variable is the one being tested or assigned.
@@ -226,9 +284,29 @@ impl XrefIndex {
         }
     }
 
+    fn push_param_object(
+        &mut self,
+        frame: &Frame,
+        event_index: usize,
+        object_info: u16,
+        param_code: i16,
+    ) {
+        if !is_qualifier(object_info) {
+            self.push_object(
+                object_info,
+                hit(
+                    frame,
+                    event_index,
+                    XrefRole::Reference,
+                    format!("param code {param_code}"),
+                ),
+            );
+        }
+    }
+
     fn index_expressions(&mut self, frame: &Frame, event_index: usize, tokens: &[ExpressionToken]) {
         for tok in tokens {
-            if tok.object_type >= 0 && tok.object_info != 0 && (tok.object_info & 0x8000) == 0 {
+            if is_object(tok.object_type) && !is_qualifier(tok.object_info) {
                 self.push_object(
                     tok.object_info,
                     hit(
@@ -339,4 +417,86 @@ fn extract_loop_names(params: &[Parameter]) -> Vec<String> {
         _ => {}
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{XrefIndex, XrefTarget};
+    use crate::ast::{
+        Action, Event, ExpressionData, ExpressionToken, Frame, FrameEvents, Parameter,
+        ParameterValue, Placement,
+    };
+
+    #[test]
+    fn indexes_handle_zero_expressions_and_placements() {
+        let frame = Frame {
+            index: 0,
+            name: "Main".into(),
+            events: FrameEvents {
+                events: vec![Event {
+                    index: 0,
+                    flags: 0,
+                    restricted: 0,
+                    restrict_cpt: 0,
+                    conditions: Vec::new(),
+                    actions: vec![Action {
+                        object_type: -1,
+                        num: 0,
+                        object_info: 0,
+                        object_info_list: 0,
+                        event_flags: 0,
+                        other_flags: 0,
+                        def_type: 0,
+                        parameters: vec![
+                            Parameter {
+                                code: 22,
+                                value: ParameterValue::Expressions {
+                                    comparison: 0,
+                                    tokens: vec![
+                                        // Operator (object_type 0) must not match handle 0.
+                                        ExpressionToken {
+                                            object_type: 0,
+                                            num: 2,
+                                            object_info: 0,
+                                            object_info_list: 0,
+                                            data: ExpressionData::None,
+                                        },
+                                        // Real object handle 0 must be indexed.
+                                        ExpressionToken {
+                                            object_type: 2,
+                                            num: 11,
+                                            object_info: 0,
+                                            object_info_list: 0,
+                                            data: ExpressionData::None,
+                                        },
+                                    ],
+                                },
+                            },
+                            Parameter {
+                                code: 16,
+                                value: ParameterValue::Position(Placement {
+                                    relative_to: Some(5),
+                                    ..Placement::default()
+                                }),
+                            },
+                            Parameter {
+                                code: 69,
+                                value: ParameterValue::ObjectScope {
+                                    object_infos: vec![7, 0x8001],
+                                },
+                            },
+                        ],
+                    }],
+                }],
+                ..FrameEvents::default()
+            },
+            ..Frame::default()
+        };
+
+        let index = XrefIndex::build(&[frame]);
+        assert_eq!(index.find(&XrefTarget::Object(0)).len(), 1);
+        assert_eq!(index.find(&XrefTarget::Object(5)).len(), 1);
+        assert_eq!(index.find(&XrefTarget::Object(7)).len(), 1);
+        assert!(index.find(&XrefTarget::Object(0x8001)).is_empty());
+    }
 }

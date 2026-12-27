@@ -1,10 +1,14 @@
 use crate::ast::{
     Action, Condition, Event, ExpressionData, ExpressionToken, FrameEvents, PackedVariableEntry,
-    Parameter, ParameterValue, Placement, Qualifier, ScalarValue, is_object,
+    Parameter, ParameterValue, Placement, Qualifier, ScalarValue, has_instance_handle, is_object,
+    is_qualifier,
 };
 use crate::chunks::ParseContext;
 use crate::error::Result;
 use crate::reader::ByteReader;
+
+/// Parameter codes whose payload is an expression token stream.
+pub const EXPRESSION_PARAM_CODES: [i16; 12] = [15, 22, 23, 27, 28, 45, 46, 52, 53, 54, 59, 62];
 
 /// Parses a `FrameEvents` (`0x333D`) payload (`ER>>`, `ERes`, `ERev`+, `ERop`, `<<ER`).
 pub fn parse_frame_events(data: &[u8], ctx: &ParseContext) -> Result<FrameEvents> {
@@ -131,30 +135,41 @@ fn parse_event(
     }))
 }
 
-fn parse_condition(
+struct RawAce {
+    object_type: i16,
+    num: i16,
+    object_info: u16,
+    object_info_list: i16,
+    event_flags: u8,
+    other_flags: u8,
+    def_type: u8,
+    negated: bool,
+    parameters: Vec<Parameter>,
+}
+
+fn parse_ace_entry(
     r: &mut ByteReader<'_>,
     limit: usize,
     ctx: &ParseContext,
     qualifiers: &mut Vec<Qualifier>,
-) -> Result<Condition> {
+    is_condition: bool,
+) -> Result<RawAce> {
     let start = r.position();
     let size = usize::from(r.read_i16()?.unsigned_abs());
-    let end = (start + size).min(limit);
-
     let object_type = r.read_i16()?;
     let num = r.read_i16()?;
 
     let (object_info, object_info_list, event_flags, other_flags, param_count, def_type, negated) =
         if ctx.is_build_296_plus() {
-            let oi = if object_type == -7 || object_type >= 0 {
+            let oi = if has_instance_handle(object_type) {
                 r.read_u16()?
             } else {
                 0
             };
             let flags296 = r.read_u8()?;
             let pcount = usize::from(r.read_u8()?);
-            let negated = (flags296 & 0x80) != 0;
-            if (oi & 0x8000) != 0 {
+            let negated = is_condition && (flags296 & 0x80) != 0;
+            if is_qualifier(oi) {
                 record_qualifier(qualifiers, oi, object_type);
             }
             (oi, 0, flags296, 0, pcount, 0, negated)
@@ -165,10 +180,15 @@ fn parse_condition(
             let oth_flags = r.read_u8()?;
             let pcount = usize::from(r.read_u8()?);
             let def_t = r.read_u8()?;
-            let _identifier = r.read_i16()?;
-            let negated = (oth_flags & 0x01) != 0;
+            if is_condition {
+                let _identifier = r.read_i16()?;
+            }
+            let negated = is_condition && (oth_flags & 0x01) != 0;
             (oi, oi_list, ev_flags, oth_flags, pcount, def_t, negated)
         };
+
+    // Never rewind backward if a corrupt record declares a size smaller than its header.
+    let end = (start + size).clamp(r.position(), limit);
 
     let mut parameters = Vec::with_capacity(param_count);
     for _ in 0..param_count {
@@ -179,11 +199,15 @@ fn parse_condition(
     }
     if parameters.is_empty() && r.position() < end {
         let inlined = &r.as_slice()[r.position()..end];
-        parameters = inlined_condition_operands(object_type, num, event_flags, inlined);
+        parameters = if is_condition {
+            inlined_condition_operands(object_type, num, event_flags, inlined)
+        } else {
+            inlined_action_operands(object_type, num, event_flags, inlined)
+        };
     }
 
     r.seek(end)?;
-    Ok(Condition {
+    Ok(RawAce {
         object_type,
         num,
         object_info,
@@ -196,64 +220,42 @@ fn parse_condition(
     })
 }
 
+fn parse_condition(
+    r: &mut ByteReader<'_>,
+    limit: usize,
+    ctx: &ParseContext,
+    qualifiers: &mut Vec<Qualifier>,
+) -> Result<Condition> {
+    let ace = parse_ace_entry(r, limit, ctx, qualifiers, true)?;
+    Ok(Condition {
+        object_type: ace.object_type,
+        num: ace.num,
+        object_info: ace.object_info,
+        object_info_list: ace.object_info_list,
+        event_flags: ace.event_flags,
+        other_flags: ace.other_flags,
+        def_type: ace.def_type,
+        negated: ace.negated,
+        parameters: ace.parameters,
+    })
+}
+
 fn parse_action(
     r: &mut ByteReader<'_>,
     limit: usize,
     ctx: &ParseContext,
     qualifiers: &mut Vec<Qualifier>,
 ) -> Result<Action> {
-    let start = r.position();
-    let size = usize::from(r.read_i16()?.unsigned_abs());
-    let end = (start + size).min(limit);
-
-    let object_type = r.read_i16()?;
-    let num = r.read_i16()?;
-
-    let (object_info, object_info_list, event_flags, other_flags, param_count, def_type) =
-        if ctx.is_build_296_plus() {
-            let oi = if object_type == -7 || object_type >= 0 {
-                r.read_u16()?
-            } else {
-                0
-            };
-            let flags296 = r.read_u8()?;
-            let pcount = usize::from(r.read_u8()?);
-            if (oi & 0x8000) != 0 {
-                record_qualifier(qualifiers, oi, object_type);
-            }
-            (oi, 0, flags296, 0, pcount, 0)
-        } else {
-            let oi = r.read_u16()?;
-            let oi_list = r.read_i16()?;
-            let ev_flags = r.read_u8()?;
-            let oth_flags = r.read_u8()?;
-            let pcount = usize::from(r.read_u8()?);
-            let def_t = r.read_u8()?;
-            (oi, oi_list, ev_flags, oth_flags, pcount, def_t)
-        };
-
-    let mut parameters = Vec::with_capacity(param_count);
-    for _ in 0..param_count {
-        if r.position() + 4 > end {
-            break;
-        }
-        parameters.push(parse_parameter(r, end, ctx)?);
-    }
-    if parameters.is_empty() && r.position() < end {
-        let inlined = &r.as_slice()[r.position()..end];
-        parameters = inlined_action_operands(object_type, num, event_flags, inlined);
-    }
-
-    r.seek(end)?;
+    let ace = parse_ace_entry(r, limit, ctx, qualifiers, false)?;
     Ok(Action {
-        object_type,
-        num,
-        object_info,
-        object_info_list,
-        event_flags,
-        other_flags,
-        def_type,
-        parameters,
+        object_type: ace.object_type,
+        num: ace.num,
+        object_info: ace.object_info,
+        object_info_list: ace.object_info_list,
+        event_flags: ace.event_flags,
+        other_flags: ace.other_flags,
+        def_type: ace.def_type,
+        parameters: ace.parameters,
     })
 }
 
@@ -434,222 +436,168 @@ fn record_qualifier(qualifiers: &mut Vec<Qualifier>, object_info: u16, object_ty
 fn parse_parameter(r: &mut ByteReader<'_>, limit: usize, ctx: &ParseContext) -> Result<Parameter> {
     let start = r.position();
     let size = usize::from(r.read_i16()?.unsigned_abs());
-    let end = (start + size).min(limit);
     let code = r.read_i16()?;
+    let end = (start + size).clamp(r.position(), limit);
 
     let payload_slice = &r.as_slice()[r.position()..end];
-    let value = decode_parameter_value(code, payload_slice, ctx);
+    let value = try_decode_parameter_value(code, payload_slice, ctx)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| raw_value(payload_slice));
 
     r.seek(end)?;
     Ok(Parameter { code, value })
 }
 
-fn decode_parameter_value(code: i16, payload: &[u8], ctx: &ParseContext) -> ParameterValue {
+fn try_decode_parameter_value(
+    code: i16,
+    payload: &[u8],
+    ctx: &ParseContext,
+) -> Result<Option<ParameterValue>> {
     let mut r = ByteReader::new(payload);
-    match code {
+    let value = match code {
         // Object reference
-        1 => {
-            if let (Ok(oi_list), Ok(oi), Ok(otype)) = (r.read_i16(), r.read_u16(), r.read_i16()) {
-                return ParameterValue::Object {
-                    object_info_list: oi_list,
-                    object_info: oi,
-                    object_type: otype,
-                };
-            }
-        }
+        1 => ParameterValue::Object {
+            object_info_list: r.read_i16()?,
+            object_info: r.read_u16()?,
+            object_type: r.read_i16()?,
+        },
         // Time
-        2 => {
-            if let (Ok(timer), Ok(loops)) = (r.read_i32(), r.read_i32()) {
-                let comparison = r.read_i16().unwrap_or(0);
-                return ParameterValue::Time {
-                    timer,
-                    loops,
-                    comparison,
-                };
-            }
-        }
+        2 => ParameterValue::Time {
+            timer: r.read_i32()?,
+            loops: r.read_i32()?,
+            comparison: r.read_i16().unwrap_or(0),
+        },
         // Zone (x1, y1, x2, y2); 72 is the same rectangle followed by expression parameters.
-        19 | 72 => {
-            if let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) =
-                (r.read_i16(), r.read_i16(), r.read_i16(), r.read_i16())
-            {
-                return ParameterValue::Zone { x1, y1, x2, y2 };
-            }
-        }
+        19 | 72 => ParameterValue::Zone {
+            x1: r.read_i16()?,
+            y1: r.read_i16()?,
+            x2: r.read_i16()?,
+            y2: r.read_i16()?,
+        },
         // Create object: placement, instance number, object
         9 => {
-            if let (Ok(placement), Ok(_instance), Ok(object_info)) =
-                (read_placement(&mut r), r.read_u16(), r.read_u16())
-            {
-                return ParameterValue::Create {
-                    object_info,
-                    placement,
-                };
+            let placement = read_placement(&mut r)?;
+            let _instance = r.read_u16()?;
+            ParameterValue::Create {
+                object_info: r.read_u16()?,
+                placement,
             }
         }
         // Every
-        13 => {
-            if let (Ok(delay), Ok(compteur)) = (r.read_i32(), r.read_i32()) {
-                return ParameterValue::Every { delay, compteur };
-            }
-        }
+        13 => ParameterValue::Every {
+            delay: r.read_i32()?,
+            compteur: r.read_i32()?,
+        },
         // Position
-        16 => {
-            if let Ok(placement) = read_placement(&mut r) {
-                return ParameterValue::Position(placement);
-            }
-        }
+        16 => ParameterValue::Position(read_placement(&mut r)?),
         // Shoot: placement, instance number, object, 4 reserved bytes, speed
         18 => {
-            if let (Ok(placement), Ok(_instance), Ok(object_info), Ok(_reserved), Ok(speed)) = (
-                read_placement(&mut r),
-                r.read_u16(),
-                r.read_u16(),
-                r.read_u32(),
-                r.read_i16(),
-            ) {
-                return ParameterValue::Shoot {
-                    object_info,
-                    speed,
-                    placement,
-                };
+            let placement = read_placement(&mut r)?;
+            let _instance = r.read_u16()?;
+            let object_info = r.read_u16()?;
+            let _reserved = r.read_u32()?;
+            ParameterValue::Shoot {
+                object_info,
+                speed: r.read_i16()?,
+                placement,
             }
         }
         // Color
-        24 => {
-            if let Ok(c) = r.read_u32() {
-                return ParameterValue::Color(c);
-            }
-        }
+        24 => ParameterValue::Color(r.read_u32()?),
         // Sound / Music sample reference
         6 | 7 | 35 | 36 => {
-            if let (Ok(handle), Ok(flags)) = (r.read_u16(), r.read_u16()) {
-                let name = if ctx.is_build_296_plus() && r.remaining() == 0 {
-                    String::new()
-                } else {
-                    r.read_cstr(ctx.unicode).unwrap_or_default()
-                };
-                return ParameterValue::Sample {
-                    handle,
-                    flags,
-                    name,
-                };
+            let handle = r.read_u16()?;
+            let flags = r.read_u16()?;
+            let name = if ctx.is_build_296_plus() && r.remaining() == 0 {
+                String::new()
+            } else {
+                r.read_cstr(ctx.unicode).unwrap_or_default()
+            };
+            ParameterValue::Sample {
+                handle,
+                flags,
+                name,
             }
         }
         // Comment line: a 92-byte `LOGFONTW`, then the number of the text
         37 => {
-            if let (Ok(()), Ok(id)) = (r.skip(92), r.read_u16()) {
-                return ParameterValue::Comment { id };
-            }
+            r.skip(92)?;
+            ParameterValue::Comment { id: r.read_u16()? }
         }
         // Event Group header
         38 => {
-            if let (Ok(flags), Ok(id)) = (r.read_u16(), r.read_u16()) {
-                let name = if r.remaining() >= 4 {
-                    r.read_cstr(ctx.unicode).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                return ParameterValue::Group { id, flags, name };
-            }
+            let flags = r.read_u16()?;
+            let id = r.read_u16()?;
+            let name = if r.remaining() >= 4 {
+                r.read_cstr(ctx.unicode).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            ParameterValue::Group { id, flags, name }
         }
         // Event Group pointer
-        39 => {
-            if let (Ok(pointer), Ok(id)) = (r.read_i32(), r.read_u16()) {
-                return ParameterValue::GroupPointer { pointer, id };
-            }
-        }
+        39 => ParameterValue::GroupPointer {
+            pointer: r.read_i32()?,
+            id: r.read_u16()?,
+        },
         // Strings (filenames, comments, etc.)
-        40 | 41 | 63 | 64 => {
-            if let Ok(s) = r.read_cstr(ctx.unicode) {
-                return ParameterValue::String(s);
-            }
-        }
+        40 | 41 | 63 | 64 => ParameterValue::String(r.read_cstr(ctx.unicode)?),
         // Mouse click
-        32 => {
-            if let (Ok(button), Ok(dbl)) = (r.read_u8(), r.read_u8()) {
-                return ParameterValue::Click {
-                    button,
-                    double_click: dbl != 0,
-                };
-            }
-        }
+        32 => ParameterValue::Click {
+            button: r.read_u8()?,
+            double_click: r.read_u8()? != 0,
+        },
         // Expression lists (arithmetic/string/comparison expressions)
-        15 | 22 | 23 | 27 | 28 | 45 | 46 | 52 | 53 | 54 | 59 | 62 => {
-            if let Ok((comparison, tokens)) = parse_expression_list(payload, ctx) {
-                return ParameterValue::Expressions { comparison, tokens };
-            }
+        c if EXPRESSION_PARAM_CODES.contains(&c) => {
+            let (comparison, tokens) = parse_expression_list(payload, ctx)?;
+            ParameterValue::Expressions { comparison, tokens }
         }
         // Extension custom binary parameter
-        55 => {
-            if let (Ok(size), Ok(ext_type), Ok(ext_code)) =
-                (r.read_u16(), r.read_u16(), r.read_u16())
-            {
-                return ParameterValue::Extension {
-                    size,
-                    ext_type,
-                    ext_code,
-                    raw_len: r.remaining(),
-                };
-            }
-        }
+        55 => ParameterValue::Extension {
+            size: r.read_u16()?,
+            ext_type: r.read_u16()?,
+            ext_code: r.read_u16()?,
+            raw_len: r.remaining(),
+        },
         // Merged flag and Alterable Value tests (Fusion 2.5+)
-        68 => {
-            if let Ok(value) = parse_packed_tests(payload) {
-                return value;
-            }
-        }
+        68 => parse_packed_tests(payload)?,
         // Object selection handed to child events: count, handles, 0xFFFFFFFF
         69 => {
-            if let Ok(count) = r.read_u32() {
-                let object_infos = (0..count.min(0xFFFF))
-                    .map_while(|_| r.read_u32().ok())
-                    .map(|oi| oi as u16)
-                    .collect();
-                return ParameterValue::ObjectScope { object_infos };
-            }
+            let count = r.read_u32()?;
+            let object_infos = (0..count.min(0xFFFF))
+                .map_while(|_| r.read_u32().ok())
+                .map(|oi| oi as u16)
+                .collect();
+            ParameterValue::ObjectScope { object_infos }
         }
-        29 => {
-            if let Ok(mask) = r.read_u32() {
-                return ParameterValue::Directions(mask);
-            }
-        }
+        29 => ParameterValue::Directions(r.read_u32()?),
         10 | 11 | 14 | 17 | 26 | 44 | 49 | 50 | 58 | 61 => {
-            if let Ok(v) = r.read_u16() {
-                return match code {
-                    10 => ParameterValue::Animation(v),
-                    11 => ParameterValue::Loop(v),
-                    14 | 44 => ParameterValue::Key(v),
-                    17 => ParameterValue::Joystick(v),
-                    26 => ParameterValue::Frame(v),
-                    49 => ParameterValue::GlobalValue(v),
-                    50 => ParameterValue::AlterableValue(v),
-                    58 => ParameterValue::GlobalString(v),
-                    _ => ParameterValue::AlterableString(v),
-                };
+            let v = r.read_u16()?;
+            match code {
+                10 => ParameterValue::Animation(v),
+                11 => ParameterValue::Loop(v),
+                14 | 44 => ParameterValue::Key(v),
+                17 => ParameterValue::Joystick(v),
+                26 => ParameterValue::Frame(v),
+                49 => ParameterValue::GlobalValue(v),
+                50 => ParameterValue::AlterableValue(v),
+                58 => ParameterValue::GlobalString(v),
+                _ => ParameterValue::AlterableString(v),
             }
         }
         // 32-bit integers (effect mask, menu item, runtime, indexed-assignment kind, ...)
-        5 | 25 | 34 | 48 | 56 | 67 | 70 => {
-            if let Ok(v) = r.read_i32() {
-                return ParameterValue::Int(v);
-            }
-        }
+        5 | 25 | 34 | 48 | 56 | 67 | 70 => ParameterValue::Int(r.read_i32()?),
         // 16-bit integers (play-area side, movement, paragraph, paste mode, ink effect, ...)
-        3 | 4 | 12 | 20 | 31 | 43 | 47 | 51 | 57 | 60 => {
-            if let Ok(v) = r.read_i16() {
-                return ParameterValue::Short(v);
-            }
-        }
-        _ => {}
-    }
-
-    raw_value(payload)
+        3 | 4 | 12 | 20 | 31 | 43 | 47 | 51 | 57 | 60 => ParameterValue::Short(r.read_i16()?),
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
 }
 
 /// Parses a merged test: one nibble per entry (bit 0 = present, bit 2 = `f64`), the tested-flag
 /// mask, the required flag states, then up to four 16-byte `index, comparison, value` entries.
-fn parse_packed_tests(payload: &[u8]) -> Result<ParameterValue> {
+pub fn parse_packed_tests(payload: &[u8]) -> Result<ParameterValue> {
     let mut r = ByteReader::new(payload);
     let layout = r.read_u32()?;
     let flag_mask = r.read_u32()?;

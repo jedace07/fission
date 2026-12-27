@@ -1,5 +1,12 @@
 use serde::Serialize;
 
+/// Player control configuration stored in `AppHeader` (`0x2223`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerControl {
+    pub control_type: u16,
+    pub keys: [u16; 8],
+}
+
 /// Parsed application-level header (`0x2223`).
 #[derive(Debug, Clone, Serialize)]
 pub struct AppHeader {
@@ -11,6 +18,8 @@ pub struct AppHeader {
     pub window_height: u16,
     pub initial_score: i32,
     pub initial_lives: i32,
+    #[serde(skip)]
+    pub player_controls: [PlayerControl; 4],
     pub border_color: u32,
     pub frame_count: i32,
     pub frame_rate: i32,
@@ -91,6 +100,14 @@ pub struct ObjectInfo {
 }
 
 impl ObjectInfo {
+    /// Case-insensitive match against this object's name or type name.
+    #[must_use]
+    pub fn matches_query(&self, needle_lower: &str) -> bool {
+        needle_lower.is_empty()
+            || self.name.to_lowercase().contains(needle_lower)
+            || self.type_name.to_lowercase().contains(needle_lower)
+    }
+
     /// Number of the built-in ink effect, where 0 is none, 1 semi-transparent, and 9 add.
     #[must_use]
     pub const fn ink_effect_number(&self) -> u16 {
@@ -281,6 +298,18 @@ impl ShaderEntry {
         self.file_name()
             .map_or_else(|| format!("Shader#{}", self.index), str::to_owned)
     }
+
+    /// Safe filename stem for exporting this shader's source or bytecode.
+    #[must_use]
+    pub fn export_stem(&self) -> String {
+        let label = self.label();
+        let stem = crate::export::sanitize_file_stem(label.strip_suffix(".fx").unwrap_or(&label));
+        if self.alias.is_some() {
+            stem
+        } else {
+            format!("{:03}_{stem}", self.index)
+        }
+    }
 }
 
 /// Metadata read from a compiled `DXBC` container without disassembling it.
@@ -316,6 +345,15 @@ pub struct Frame {
     pub layers: Vec<FrameLayer>,
     pub instances: Vec<FrameInstance>,
     pub events: FrameEvents,
+}
+
+impl Frame {
+    /// Unpacks `background_color` (`0x00BBGGRR`) into `[r, g, b]`.
+    #[must_use]
+    pub const fn background_rgb(&self) -> [u8; 3] {
+        let [r, g, b, _] = self.background_color.to_le_bytes();
+        [r, g, b]
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -366,57 +404,8 @@ pub struct FrameEvents {
 impl FrameEvents {
     /// Replaces every reference to an object, for sheets that number objects their own way.
     pub fn renumber_objects(&mut self, new_handle: impl Fn(u16) -> u16) {
-        let subject = |object_type: i16, handle: &mut u16| {
-            // Negative types are not objects; the player type stores the player here.
-            if object_type >= 0 {
-                *handle = new_handle(*handle);
-            }
-        };
         for event in &mut self.events {
-            for condition in &mut event.conditions {
-                subject(condition.object_type, &mut condition.object_info);
-            }
-            for action in &mut event.actions {
-                subject(action.object_type, &mut action.object_info);
-            }
-            let conditions = event.conditions.iter_mut().map(|c| &mut c.parameters);
-            let actions = event.actions.iter_mut().map(|a| &mut a.parameters);
-            for parameter in conditions.chain(actions).flatten() {
-                match &mut parameter.value {
-                    ParameterValue::Object {
-                        object_type,
-                        object_info,
-                        ..
-                    } => subject(*object_type, object_info),
-                    ParameterValue::Position(placement) => placement.renumber(&new_handle),
-                    ParameterValue::Create {
-                        object_info,
-                        placement,
-                    }
-                    | ParameterValue::Shoot {
-                        object_info,
-                        placement,
-                        ..
-                    } => {
-                        *object_info = new_handle(*object_info);
-                        placement.renumber(&new_handle);
-                    }
-                    ParameterValue::ObjectScope { object_infos } => {
-                        for handle in object_infos {
-                            *handle = new_handle(*handle);
-                        }
-                    }
-                    ParameterValue::Expressions { tokens, .. } => {
-                        for token in tokens {
-                            // Type 0 marks operators here.
-                            if is_object(token.object_type) {
-                                token.object_info = new_handle(token.object_info);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            event.visit_object_refs_mut(|handle| *handle = new_handle(*handle));
         }
     }
 }
@@ -455,17 +444,154 @@ impl Event {
             .is_some_and(|c| (c.object_type, c.num) == END_CHILD_EVENTS)
     }
 
-    #[must_use]
-    pub const fn is_inactive(&self) -> bool {
-        (self.flags & 0x4000) != 0
+    /// Visits every object/qualifier handle referenced by this event's conditions, actions,
+    /// parameters, placements, scopes, and expressions.
+    pub fn visit_object_refs(&self, mut visit: impl FnMut(u16)) {
+        for condition in &self.conditions {
+            if condition.object_type >= 0 {
+                visit(condition.object_info);
+            }
+        }
+        for action in &self.actions {
+            if action.object_type >= 0 {
+                visit(action.object_info);
+            }
+        }
+        let conditions = self.conditions.iter().map(|c| &c.parameters);
+        let actions = self.actions.iter().map(|a| &a.parameters);
+        for parameter in conditions.chain(actions).flatten() {
+            match &parameter.value {
+                ParameterValue::Object {
+                    object_type,
+                    object_info,
+                    ..
+                } if *object_type >= 0 => visit(*object_info),
+                ParameterValue::Position(placement) => {
+                    if let Some(parent) = placement.relative_to {
+                        visit(parent);
+                    }
+                }
+                ParameterValue::Create {
+                    object_info,
+                    placement,
+                }
+                | ParameterValue::Shoot {
+                    object_info,
+                    placement,
+                    ..
+                } => {
+                    visit(*object_info);
+                    if let Some(parent) = placement.relative_to {
+                        visit(parent);
+                    }
+                }
+                ParameterValue::ObjectScope { object_infos } => {
+                    for &handle in object_infos {
+                        visit(handle);
+                    }
+                }
+                ParameterValue::Expressions { tokens, .. } => {
+                    for token in tokens {
+                        if is_object(token.object_type) {
+                            visit(token.object_info);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
+    /// Visits every mutable object/qualifier handle referenced by this event.
+    pub fn visit_object_refs_mut(&mut self, mut visit: impl FnMut(&mut u16)) {
+        for condition in &mut self.conditions {
+            if condition.object_type >= 0 {
+                visit(&mut condition.object_info);
+            }
+        }
+        for action in &mut self.actions {
+            if action.object_type >= 0 {
+                visit(&mut action.object_info);
+            }
+        }
+        let conditions = self.conditions.iter_mut().map(|c| &mut c.parameters);
+        let actions = self.actions.iter_mut().map(|a| &mut a.parameters);
+        for parameter in conditions.chain(actions).flatten() {
+            match &mut parameter.value {
+                ParameterValue::Object {
+                    object_type,
+                    object_info,
+                    ..
+                } if *object_type >= 0 => visit(object_info),
+                ParameterValue::Position(placement) => {
+                    if let Some(parent) = &mut placement.relative_to {
+                        visit(parent);
+                    }
+                }
+                ParameterValue::Create {
+                    object_info,
+                    placement,
+                }
+                | ParameterValue::Shoot {
+                    object_info,
+                    placement,
+                    ..
+                } => {
+                    visit(object_info);
+                    if let Some(parent) = &mut placement.relative_to {
+                        visit(parent);
+                    }
+                }
+                ParameterValue::ObjectScope { object_infos } => {
+                    for handle in object_infos {
+                        visit(handle);
+                    }
+                }
+                ParameterValue::Expressions { tokens, .. } => {
+                    for token in tokens {
+                        if is_object(token.object_type) {
+                            visit(&mut token.object_info);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Distinct non-qualifier object handles mentioned by this event, in appearance order.
     #[must_use]
-    pub const fn is_once(&self) -> bool {
-        (self.flags & 0x0001) != 0
+    pub fn object_handles(&self) -> Vec<u16> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        self.visit_object_refs(|handle| {
+            if !is_qualifier(handle) && seen.insert(handle) {
+                out.push(handle);
+            }
+        });
+        out
     }
 }
 
+/// Bit set on object handles that stand for a qualifier rather than a concrete object.
+pub const QUALIFIER_BIT: u16 = 0x8000;
+
+/// True when `handle` identifies a qualifier (`handle & 0x8000 != 0`).
+#[must_use]
+pub const fn is_qualifier(handle: u16) -> bool {
+    (handle & QUALIFIER_BIT) != 0
+}
+
+/// True when an ACE with this `object_type` stores an `object_info` / player handle.
+#[must_use]
+pub const fn has_instance_handle(object_type: i16) -> bool {
+    object_type == -7 || object_type >= 0
+}
+
+/// `(object_type, num)` of the condition that opens an event group.
+pub const GROUP_START: (i16, i16) = (-1, -10);
+/// `(object_type, num)` of the condition that closes an event group.
+pub const GROUP_END: (i16, i16) = (-1, -11);
 /// `(object_type, num)` of the action that runs an event's children.
 pub const RUN_CHILD_EVENTS: (i16, i16) = (-1, 43);
 /// `(object_type, num)` of the condition that closes a run of child events.
@@ -474,6 +600,21 @@ pub const END_CHILD_EVENTS: (i16, i16) = (-1, -42);
 pub const INHERIT_SELECTION: (i16, i16) = (-1, -43);
 /// `(object_type, num)` of the placeholder action stored on structural events.
 pub const NO_OPERATION: (i16, i16) = (-1, 0);
+
+/// Built-in Clickteam Fusion `ObjectType` IDs.
+pub mod object_type {
+    pub const QUICK_BACKDROP: i16 = 0;
+    pub const BACKDROP: i16 = 1;
+    pub const ACTIVE: i16 = 2;
+    pub const STRING: i16 = 3;
+    pub const QUESTION: i16 = 4;
+    pub const SCORE: i16 = 5;
+    pub const LIVES: i16 = 6;
+    pub const COUNTER: i16 = 7;
+    pub const RTF: i16 = 8;
+    pub const SUB_APPLICATION: i16 = 9;
+    pub const FIRST_EXTENSION: i16 = 32;
+}
 
 /// A condition inside an `Event`.
 #[derive(Debug, Clone, Serialize)]
@@ -521,12 +662,6 @@ pub struct Placement {
     pub angle: i16,
     pub direction: i32,
     pub layer: i16,
-}
-
-impl Placement {
-    fn renumber(&mut self, new_handle: impl Fn(u16) -> u16) {
-        self.relative_to = self.relative_to.map(new_handle);
-    }
 }
 
 /// Decoded parameter payload.

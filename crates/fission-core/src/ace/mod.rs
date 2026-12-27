@@ -6,13 +6,15 @@ mod edif;
 mod schema;
 mod title;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
 
-use builtin::is_builtin_function;
-pub use builtin::{builtin_action_title, builtin_condition_title, builtin_expression_name};
+use builtin::{
+    builtin_action_title, builtin_condition_title, builtin_expression_name, is_builtin_function,
+};
 pub use title::AceTitle;
 
 use crate::ast::ExtensionInfo;
@@ -83,6 +85,10 @@ impl ExtensionAceSchema {
 pub struct AceDatabase {
     /// Keyed by `ExtensionInfo::object_type` (`32 + handle`).
     extensions: HashMap<i16, ExtensionAceSchema>,
+    /// Pre-parsed extension titles so event-sheet rendering avoids re-parsing on every lookup.
+    parsed_conditions: HashMap<(i16, i16), AceTitle>,
+    parsed_actions: HashMap<(i16, i16), AceTitle>,
+    parsed_expressions: HashMap<(i16, i16), String>,
 }
 
 impl AceDatabase {
@@ -132,6 +138,18 @@ impl AceDatabase {
                 schema.fill_from(source);
             }
             if !schema.is_empty() {
+                for (&num, title) in &schema.conditions {
+                    db.parsed_conditions
+                        .insert((ext.object_type, num), AceTitle::parse(title));
+                }
+                for (&num, title) in &schema.actions {
+                    db.parsed_actions
+                        .insert((ext.object_type, num), AceTitle::parse(title));
+                }
+                for (&num, title) in &schema.expressions {
+                    db.parsed_expressions
+                        .insert((ext.object_type, num), AceTitle::parse(title).label());
+                }
                 db.extensions.insert(ext.object_type, schema);
             }
         }
@@ -144,23 +162,19 @@ impl AceDatabase {
     }
 
     #[must_use]
-    pub fn condition_title(&self, object_type: i16, num: i16) -> Option<AceTitle> {
-        self.extensions
-            .get(&object_type)
-            .and_then(|s| s.conditions.get(&num))
-            .map(String::as_str)
-            .or_else(|| builtin_condition_title(object_type, num))
-            .map(AceTitle::parse)
+    pub fn condition_title(&self, object_type: i16, num: i16) -> Option<Cow<'_, AceTitle>> {
+        if let Some(title) = self.parsed_conditions.get(&(object_type, num)) {
+            return Some(Cow::Borrowed(title));
+        }
+        builtin_condition_title(object_type, num).map(|raw| Cow::Owned(AceTitle::parse(raw)))
     }
 
     #[must_use]
-    pub fn action_title(&self, object_type: i16, num: i16) -> Option<AceTitle> {
-        self.extensions
-            .get(&object_type)
-            .and_then(|s| s.actions.get(&num))
-            .map(String::as_str)
-            .or_else(|| builtin_action_title(object_type, num))
-            .map(AceTitle::parse)
+    pub fn action_title(&self, object_type: i16, num: i16) -> Option<Cow<'_, AceTitle>> {
+        if let Some(title) = self.parsed_actions.get(&(object_type, num)) {
+            return Some(Cow::Borrowed(title));
+        }
+        builtin_action_title(object_type, num).map(|raw| Cow::Owned(AceTitle::parse(raw)))
     }
 
     #[must_use]
@@ -174,12 +188,11 @@ impl AceDatabase {
     }
 
     #[must_use]
-    pub fn expression_name(&self, object_type: i16, num: i16) -> Option<String> {
-        self.extensions
-            .get(&object_type)
-            .and_then(|s| s.expressions.get(&num))
-            .map(|t| AceTitle::parse(t).label())
-            .or_else(|| builtin_expression_name(object_type, num).map(ToString::to_string))
+    pub fn expression_name(&self, object_type: i16, num: i16) -> Option<&str> {
+        self.parsed_expressions
+            .get(&(object_type, num))
+            .map(String::as_str)
+            .or_else(|| builtin_expression_name(object_type, num))
     }
 
     /// Whether an expression takes arguments, or `None` when it is unknown.

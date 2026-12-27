@@ -5,6 +5,7 @@ pub mod chunks;
 pub mod container;
 pub mod crypto;
 pub mod error;
+pub mod export;
 pub mod format;
 pub mod parse;
 pub mod project;
@@ -19,7 +20,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::chunks::{
-    ChunkEntry, ParseContext, chunk_id, decode_chunk_payload, derive_cipher, scan_chunks,
+    ChunkEncoding, ChunkEntry, ParseContext, chunk_id, decode_chunk_payload, derive_cipher,
+    scan_chunks,
 };
 use crate::container::{CcnHeader, Container, ContainerKind, PackedFileEntry};
 use crate::error::Result;
@@ -51,6 +53,7 @@ pub struct Package {
     container: Container,
     chunks: Vec<ChunkEntry>,
     ctx: ParseContext,
+    cipher_verified: bool,
     app_name: Option<String>,
     author: Option<String>,
     copyright: Option<String>,
@@ -68,6 +71,7 @@ impl Package {
 
         let derived = derive_cipher(container.bytes(), &chunks, &ctx)?;
         ctx.cipher = derived.cipher;
+        let cipher_verified = derived.verified;
         let app_name = derived.app_name;
         let copyright = derived.copyright;
         let editor_filename = derived.editor_filename;
@@ -85,6 +89,7 @@ impl Package {
             container,
             chunks,
             ctx,
+            cipher_verified,
             app_name,
             author,
             copyright,
@@ -137,7 +142,12 @@ impl Package {
         let encrypted_chunk_count = self
             .chunks
             .iter()
-            .filter(|c| matches!(c.flag, 2 | 3))
+            .filter(|c| {
+                matches!(
+                    c.encoding,
+                    ChunkEncoding::Encrypted | ChunkEncoding::EncryptedCompressed
+                )
+            })
             .count();
         ProjectSummary {
             source_path: self.container.source_path().display().to_string(),
@@ -154,7 +164,7 @@ impl Package {
             top_level_chunk_count: self.chunks.len(),
             frame_count,
             encrypted_chunk_count,
-            cipher_verified: self.ctx.cipher.is_some(),
+            cipher_verified: self.cipher_verified,
         }
     }
 }

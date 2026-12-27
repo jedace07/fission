@@ -124,7 +124,10 @@ fn main() {
                         {
                             record(
                                 ("expr", type_key(&project, t.object_type, t.num), t.num),
-                                project.ace_db().expression_name(t.object_type, t.num),
+                                project
+                                    .ace_db()
+                                    .expression_name(t.object_type, t.num)
+                                    .map(str::to_owned),
                                 format!("{:?}", std::mem::discriminant(&t.data)),
                                 &|| fission_core::format::format_expressions(&project, tokens),
                             );

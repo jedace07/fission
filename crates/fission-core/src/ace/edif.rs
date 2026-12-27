@@ -4,14 +4,12 @@ use super::{ExtensionAceSchema, action_key, condition_key, expression_key};
 
 /// Finds and parses an Edif JSON description inside a resource or a whole binary.
 pub(super) fn schema_from_bytes(name: &str, bytes: &[u8]) -> Option<ExtensionAceSchema> {
-    if !bytes.windows(12).any(|w| w == b"\"Conditions\"") {
-        return None;
-    }
-    parse_edif_json(name, bytes).or_else(|| parse_edif_json(name, find_embedded_edif_json(bytes)?))
+    let marker = bytes.windows(12).position(|w| w == b"\"Conditions\"")?;
+    parse_edif_json(name, bytes)
+        .or_else(|| parse_edif_json(name, find_embedded_edif_json(bytes, marker)?))
 }
 
-fn find_embedded_edif_json(bytes: &[u8]) -> Option<&[u8]> {
-    let marker = bytes.windows(12).position(|w| w == b"\"Conditions\"")?;
+fn find_embedded_edif_json(bytes: &[u8], marker: usize) -> Option<&[u8]> {
     // Walk backward up to 128 KB looking for the root `{` that starts an Edif schema
     // (typically contains `"About"` or `"Identifier"` before `"Actions"` / `"Conditions"`).
     let search_start = marker.saturating_sub(128 * 1024);
@@ -28,12 +26,17 @@ fn find_embedded_edif_json(bytes: &[u8]) -> Option<&[u8]> {
         .iter()
         .rposition(|&b| b == b'{')?
         + search_start;
+    let len = match_balanced(&bytes[open..], b'{', b'}')?;
+    Some(&bytes[open..open + len])
+}
 
-    // Brace-match forward respecting JSON strings.
+/// Returns the byte length of the balanced `open..=close` span starting at `bytes[0]`, respecting
+/// JSON string literals and escapes.
+fn match_balanced(bytes: &[u8], open: u8, close: u8) -> Option<usize> {
     let mut depth = 0i32;
     let mut in_str = false;
     let mut escaped = false;
-    for (rel, &b) in bytes[open..].iter().enumerate() {
+    for (idx, &b) in bytes.iter().enumerate() {
         if in_str {
             if escaped {
                 escaped = false;
@@ -44,16 +47,15 @@ fn find_embedded_edif_json(bytes: &[u8]) -> Option<&[u8]> {
             }
             continue;
         }
-        match b {
-            b'"' => in_str = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&bytes[open..=open + rel]);
-                }
+        if b == b'"' {
+            in_str = true;
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx + 1);
             }
-            _ => {}
         }
     }
     None
@@ -87,9 +89,6 @@ fn parse_edif_json(name: &str, bytes: &[u8]) -> Option<ExtensionAceSchema> {
                 .unwrap_or_default()
         } else {
             extract_section_titles(&cleaned, &format!("\"{section}\""))
-                .into_iter()
-                .map(Some)
-                .collect()
         }
     };
     let keyed = |section: &str, key: fn(usize) -> i16| {
@@ -150,7 +149,9 @@ fn strip_relaxed_json(input: &str) -> String {
     out
 }
 
-fn extract_section_titles(text: &str, section_key: &str) -> Vec<String> {
+/// Fallback scanner for hand-edited JSON that preserves element indices even when an entry omits
+/// `"Title"`.
+fn extract_section_titles(text: &str, section_key: &str) -> Vec<Option<String>> {
     let Some(pos) = text.find(section_key) else {
         return Vec::new();
     };
@@ -159,70 +160,42 @@ fn extract_section_titles(text: &str, section_key: &str) -> Vec<String> {
         return Vec::new();
     };
     let arr_slice = &rest[arr_start..];
+    let end = match_balanced(arr_slice.as_bytes(), b'[', b']').unwrap_or(arr_slice.len());
+    let body = &arr_slice[1..end.saturating_sub(1)];
 
-    // Match top-level array `[ ... ]` respecting strings.
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut esc = false;
-    let mut end = arr_slice.len();
-    for (idx, b) in arr_slice.bytes().enumerate() {
-        if in_str {
-            if esc {
-                esc = false;
-            } else if b == b'\\' {
-                esc = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_str = true,
-            b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = idx + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let body = &arr_slice[..end];
     let mut titles = Vec::new();
-    let mut cursor = body;
-    while let Some(tpos) = cursor.find("\"Title\"") {
-        let after = &cursor[tpos + 7..];
-        let Some(colon) = after.find(':') else {
-            break;
-        };
-        let after_colon = after[colon + 1..].trim_start();
-        if let Some(stripped) = after_colon.strip_prefix('"') {
-            let mut val = String::new();
-            let mut esc_c = false;
-            let mut consumed = 0;
-            for (ci, ch) in stripped.char_indices() {
-                consumed = ci + ch.len_utf8();
-                if esc_c {
-                    val.push(ch);
-                    esc_c = false;
-                } else if ch == '\\' {
-                    esc_c = true;
-                } else if ch == '"' {
-                    break;
-                } else {
-                    val.push(ch);
-                }
-            }
-            titles.push(val);
-            cursor = &stripped[consumed..];
-        } else {
-            cursor = after_colon;
-        }
+    let mut offset = 0;
+    while let Some(rel) = body[offset..].find('{') {
+        let start = offset + rel;
+        let len =
+            match_balanced(&body.as_bytes()[start..], b'{', b'}').unwrap_or(body.len() - start);
+        let obj = &body[start..start + len];
+        titles.push(extract_title_field(obj));
+        offset = start + len;
     }
     titles
+}
+
+fn extract_title_field(obj: &str) -> Option<String> {
+    let tpos = obj.find("\"Title\"")?;
+    let after = &obj[tpos + 7..];
+    let colon = after.find(':')?;
+    let stripped = after[colon + 1..].trim_start().strip_prefix('"')?;
+    let mut val = String::new();
+    let mut esc_c = false;
+    for ch in stripped.chars() {
+        if esc_c {
+            val.push(ch);
+            esc_c = false;
+        } else if ch == '\\' {
+            esc_c = true;
+        } else if ch == '"' {
+            return Some(val);
+        } else {
+            val.push(ch);
+        }
+    }
+    Some(val)
 }
 
 #[cfg(test)]
@@ -252,5 +225,20 @@ mod tests {
         blob.extend([0xCC; 16]);
         let schema = schema_from_bytes("x.mfx", &blob).unwrap();
         assert_eq!(schema.actions[&80], "Go");
+    }
+
+    #[test]
+    fn fallback_preserves_indices_when_title_is_omitted() {
+        let broken_json = r#"{
+            "Conditions": [],
+            "Actions": [
+                { "ID": 0 },
+                { "Title": "Second" }
+            ]
+            invalid_trailing
+        }"#;
+        let schema = schema_from_bytes("x.mfx", broken_json.as_bytes()).unwrap();
+        assert!(!schema.actions.contains_key(&80));
+        assert_eq!(schema.actions[&81], "Second");
     }
 }
