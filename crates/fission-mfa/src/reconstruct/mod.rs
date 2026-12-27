@@ -13,6 +13,8 @@ mod settings;
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::path::Path;
 
 use fission_core::Project;
 use fission_core::assets::DecodedImage;
@@ -36,20 +38,29 @@ pub struct Reconstruction {
     pub notes: Vec<String>,
 }
 
-/// Saves a rebuilt project and returns its reconstruction notes.
-pub fn reconstruct_to_file(project: &Project, output: &std::path::Path) -> Result<Vec<String>> {
-    use std::io::Write;
+/// Saves a rebuilt project, replacing an existing destination after confirmation.
+pub fn reconstruct_to_file(project: &Project, output: &Path) -> Result<Vec<String>> {
+    if !output.try_exists()? {
+        return reconstruct_to_new_file(project, output);
+    }
     let container = project.package().container();
-    if output.try_exists()? {
-        let target = output.canonicalize()?;
-        for input in [container.source_path(), container.data_path()] {
-            if target == input.canonicalize()? {
-                return Err(FissionError::Unsupported(
-                    "the output can't replace the game or its data file".into(),
-                ));
-            }
+    let target = output.canonicalize()?;
+    for input in [container.source_path(), container.data_path()] {
+        if target == input.canonicalize()? {
+            return Err(FissionError::Unsupported(
+                "the output can't replace the game or its data file".into(),
+            ));
         }
     }
+    save(project, output, true)
+}
+
+/// Saves a rebuilt project only if the destination is still free at the end of the build.
+pub fn reconstruct_to_new_file(project: &Project, output: &Path) -> Result<Vec<String>> {
+    save(project, output, false)
+}
+
+fn save(project: &Project, output: &Path, replace: bool) -> Result<Vec<String>> {
     let Reconstruction { mfa, notes } = reconstruct(project)?;
     let bytes = mfa.to_bytes();
     if u32::try_from(bytes.len()).is_err() {
@@ -57,13 +68,22 @@ pub fn reconstruct_to_file(project: &Project, output: &std::path::Path) -> Resul
             "the project would be larger than 4 GiB".into(),
         ));
     }
-    // Replace the directory entry so even a hard link cannot truncate mapped data.
-    let mut file = tempfile::NamedTempFile::new_in(
-        output.parent().unwrap_or_else(|| std::path::Path::new(".")),
-    )?;
-    file.write_all(&bytes)?;
-    file.persist(output).map_err(|e| e.error)?;
+    write_project(output, &bytes, replace)?;
     Ok(notes)
+}
+
+fn write_project(output: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    // Replace the directory entry so even a hard link cannot truncate mapped data.
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    if replace {
+        file.persist(output)
+    } else {
+        file.persist_noclobber(output)
+    }
+    .map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Builds a project that has the contents of a compiled game.
@@ -286,3 +306,31 @@ fn decode_app_icon(data: &[u8]) -> Result<DecodedImage> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod save_tests {
+    use super::write_project;
+    use std::fs;
+
+    #[test]
+    fn output_created_during_reconstruction_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("new.mfa");
+        fs::write(&output, b"another writer").unwrap();
+        assert!(write_project(&output, b"rebuilt", false).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"another writer");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        write_project(&output, b"rebuilt", true).unwrap();
+        assert_eq!(fs::read(output).unwrap(), b"rebuilt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_file_preserves_dangling_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("link.mfa");
+        std::os::unix::fs::symlink("missing.mfa", &output).unwrap();
+        assert!(write_project(&output, b"rebuilt", false).is_err());
+        assert!(output.is_symlink());
+    }
+}

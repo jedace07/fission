@@ -30,7 +30,7 @@ pulseaudio.workspace = true
 rodio = { workspace = true, features = ["playback"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 egui_kittest.workspace = true
 
 [lints]

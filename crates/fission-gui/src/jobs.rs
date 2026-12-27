@@ -18,6 +18,7 @@ pub enum Outcome {
     /// The user picked a file to open.
     Chosen(PathBuf),
     Source(PathBuf, Box<SourceProject>),
+    OpenFailed(PathBuf, String),
     Opened {
         project: Box<Project>,
         path: PathBuf,
@@ -28,10 +29,13 @@ pub enum Outcome {
     Failed(String),
 }
 
+pub type ProjectPicker = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
+
 pub struct Jobs {
     ctx: egui::Context,
     sender: Sender<Outcome>,
     receiver: Receiver<Outcome>,
+    pub project_picker: ProjectPicker,
 }
 
 impl Jobs {
@@ -41,6 +45,7 @@ impl Jobs {
             ctx: ctx.clone(),
             sender,
             receiver,
+            project_picker: Arc::new(choose_project_path),
         }
     }
 
@@ -60,20 +65,9 @@ impl Jobs {
     }
 
     pub fn save_project(&self, project: Arc<Project>) {
+        let pick = Arc::clone(&self.project_picker);
         self.run(move || {
-            let path = rfd::FileDialog::new()
-                .set_title("Save as project (experimental)")
-                .add_filter("Fusion project", &["mfa"])
-                .set_file_name(
-                    project
-                        .package()
-                        .container()
-                        .source_path()
-                        .with_extension("mfa")
-                        .file_name()?
-                        .to_string_lossy(),
-                )
-                .save_file();
+            let path = pick(project.package().container().source_path());
             Some(Outcome::Built(
                 path.map(|path| {
                     fission_mfa::reconstruct::reconstruct_to_file(&project, &path)
@@ -101,9 +95,7 @@ impl Jobs {
             if SourceProject::matches(&path) {
                 return Some(match SourceProject::open(&path) {
                     Ok(source) => Outcome::Source(path, Box::new(source)),
-                    Err(error) => {
-                        Outcome::Failed(format!("Couldn't open {}: {error}", name(&path)))
-                    }
+                    Err(error) => Outcome::OpenFailed(path, error.to_string()),
                 });
             }
             let start = Instant::now();
@@ -113,7 +105,7 @@ impl Jobs {
                     path,
                     took: start.elapsed(),
                 },
-                Err(error) => Outcome::Failed(format!("Couldn't open {}: {error}", name(&path))),
+                Err(error) => Outcome::OpenFailed(path, error.to_string()),
             })
         });
     }
@@ -136,6 +128,14 @@ impl Jobs {
             })
         });
     }
+}
+
+fn choose_project_path(source: &Path) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Save as project (experimental)")
+        .add_filter("Fusion project", &["mfa"])
+        .set_file_name(name(&source.with_extension("mfa")))
+        .save_file()
 }
 
 /// Suggested file name and contents of an export.

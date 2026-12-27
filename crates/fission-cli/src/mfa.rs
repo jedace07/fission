@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use fission_core::Project;
 use fission_core::assets::detect_audio_extension;
-use fission_mfa::reconstruct::reconstruct_to_file;
+use fission_mfa::reconstruct::{reconstruct_to_file, reconstruct_to_new_file};
 use fission_mfa::view::ProjectView;
 use fission_mfa::{FrameEntry, Mfa};
 
@@ -92,14 +92,19 @@ fn open(path: &Path) -> Result<Mfa, Box<dyn Error>> {
 }
 
 fn build(game: &Path, output: &Path, force: bool) -> Result<(), Box<dyn Error>> {
-    if output.exists() && !force {
+    if !force && (output.is_symlink() || output.try_exists()?) {
         return Err(format!(
             "{} already exists. Pass --force to replace it",
             output.display()
         )
         .into());
     }
-    let notes = reconstruct_to_file(&Project::open(game)?, output)?;
+    let project = Project::open(game)?;
+    let notes = if force {
+        reconstruct_to_file(&project, output)?
+    } else {
+        reconstruct_to_new_file(&project, output)?
+    };
     println!("Saved {}", output.display());
     println!("Notes:");
     for note in notes {

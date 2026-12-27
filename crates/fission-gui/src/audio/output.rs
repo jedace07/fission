@@ -129,7 +129,7 @@ mod device {
     /// A stream on the default audio device, closed when dropped.
     pub struct Output {
         // Dropping the device stops playback, so it lives next to the player that uses it.
-        stream: Option<(MixerDeviceSink, Player)>,
+        stream: Option<Box<(MixerDeviceSink, Player)>>,
     }
 
     impl Output {
@@ -141,7 +141,7 @@ mod device {
                         voice: Arc::clone(voice),
                         block: Vec::new().into_iter(),
                     });
-                    Some((device, player))
+                    Some(Box::new((device, player)))
                 }
                 Err(error) => {
                     *errors.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -153,13 +153,13 @@ mod device {
         }
 
         pub fn pause(&self) {
-            if let Some((_, player)) = &self.stream {
+            if let Some((_, player)) = self.stream.as_deref() {
                 player.pause();
             }
         }
 
         pub fn resume(&self) {
-            if let Some((_, player)) = &self.stream {
+            if let Some((_, player)) = self.stream.as_deref() {
                 player.play();
             }
         }

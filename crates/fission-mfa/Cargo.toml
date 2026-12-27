@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-tempfile = "3"
+tempfile.workspace = true
 fission-core.workspace = true
 flate2.workspace = true
 rayon.workspace = true

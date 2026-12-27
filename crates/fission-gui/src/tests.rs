@@ -271,19 +271,6 @@ fn decodes_every_asset() {
 }
 
 #[test]
-fn project_notes_stay_until_dismissed() {
-    let mut window = builder().build_eframe(|cc| App::new(cc, None));
-    window.state_mut().build_report = Some("Test notes".into());
-    window.run_steps(5);
-    window.get_by_label("Save as project (experimental)");
-    window.get_by_label("Copy notes");
-    window.get_by_label("Test notes");
-    window.get_by_label("Close").click();
-    window.run_steps(4);
-    assert!(window.state().build_report.is_none());
-}
-
-#[test]
 fn opens_project_sheets() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("example.MFA");
@@ -324,7 +311,22 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     std::fs::write(&dat, data).unwrap();
     let mut window = builder().build_eframe(|cc| App::new(cc, Some(exe.clone())));
     settle(&mut window);
-    window.get_by_label("Save as project");
+    // Cancel from the button, then try a protected path with the shortcut.
+    window.state_mut().set_project_picker(|_| None);
+    window.get_by_label("Save as project").click();
+    settle(&mut window);
+    assert!(window.query_by_label("Copy notes").is_none());
+    window
+        .state_mut()
+        .set_project_picker(|path| Some(path.with_extension("dat")));
+    window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    settle(&mut window);
+    window.get_by_label("Save as project (experimental)");
+    window.get_by_label_contains("can't replace");
+    window.get_by_label("Copy notes");
+    window.get_by_label("Close").click();
+    window.run_steps(4);
+    assert!(window.query_by_label("Copy notes").is_none());
     let project = window.state().project().unwrap();
     for path in [&exe, &dat] {
         let error = fission_mfa::reconstruct::reconstruct_to_file(project, path).unwrap_err();
@@ -332,4 +334,30 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     }
     assert_eq!(std::fs::read(exe).unwrap(), stub);
     assert_eq!(std::fs::read(dat).unwrap(), data);
+}
+
+/// Runs the actual save job **without** prompting or writing beside the game.
+#[test]
+#[ignore = "needs a game in FISSION_GAME"]
+fn saves_and_reopens_project() {
+    let game = PathBuf::from(std::env::var_os("FISSION_GAME").expect("FISSION_GAME"));
+    let output = tempfile::tempdir().unwrap();
+    let mut window = builder().build_eframe(move |cc| App::new(cc, Some(game)));
+    settle(&mut window);
+    let file = output.path().join("rebuilt.mfa");
+    window
+        .state_mut()
+        .set_project_picker(move |_| Some(file.clone()));
+    window.get_by_label("Save as project").click();
+    settle(&mut window);
+    window.get_by_label_contains("Saved ");
+    window.get_by_label("Copy notes");
+    window.get_by_label("Close").click();
+    window.run_steps(4);
+    let ctx = window.ctx.clone();
+    window
+        .state_mut()
+        .send(&ctx, Command::Open(output.path().join("rebuilt.mfa")));
+    settle(&mut window);
+    window.get_by_label("Copy sheet");
 }

@@ -120,7 +120,7 @@ Events identify actions, conditions, and expressions only by `(object_type, numb
 2. **The extension binary:** read from `PackData`, from beside the data file, or from one of its immediate subdirectories. Nothing is executed.
    - Edif and DarkEdif extensions embed a JSON description. Recent DarkEdif runtime builds strip the titles from it.
    - Classic SDK extensions keep arrays of `i16` records plus titles in `RT_STRING`. Current record: `menu_id`, `title_id`, `code`, `flags`, `param_count`, `param_types[]`, `param_title_ids[]`. Older record: 16 bytes, with two parameter types and two title ids and no count. `code` is zero-based.
-3. **Bundled schemas:** `crates/fission-core/data/extensions/*.toml`. Files marked `inferred = true` describe observed usage and are not the editor's wording. Register each file in the BUNDLED list in `src/ace/schema.rs`. The inferred names include script declarations, picture and font loading, and Chroma application metadata.
+3. **Bundled schemas:** `crates/fission-core/data/extensions/*.toml`. Files marked `inferred = true` describe observed usage and are not the editor's wording. Register each file in the BUNDLED list in `crates/fission-core/src/ace/schema.rs`. The inferred names include script declarations, picture and font loading, and Chroma application metadata.
 
 A schema looks like this. Keys are zero-based, and `%0` is the first parameter:
 

@@ -310,3 +310,13 @@ fn preserves_real_projects() {
         "{projects} projects, {frames} frames, {behaviors} behaviors, {images} images, {events} events"
     );
 }
+
+#[test]
+fn rejects_extension_handles_that_overflow_the_object_type() {
+    let mut project = sample();
+    project.settings.extensions.push(Extension {
+        handle: 32767,
+        ..Extension::default()
+    });
+    assert!(ProjectView::new(&project, None).is_err());
+}

@@ -94,7 +94,7 @@ pub struct App {
     player: Player,
     notices: Notices,
     building: bool,
-    pub(crate) build_report: Option<String>,
+    build_report: Option<String>,
     shortcuts_open: bool,
     input: ViewInput,
 }
@@ -186,10 +186,14 @@ impl App {
                 Outcome::Saved(path) => {
                     self.notices.info(format!("Saved {}", jobs::name(&path)));
                 }
-                Outcome::Failed(message) => {
-                    self.opening = None;
-                    self.notices.error(message);
+                Outcome::OpenFailed(path, error) => {
+                    if self.opening.as_ref() == Some(&path) {
+                        self.opening = None;
+                        self.notices
+                            .error(format!("Couldn't open {}: {error}", jobs::name(&path)));
+                    }
                 }
+                Outcome::Failed(message) => self.notices.error(message),
             }
         }
         if let Some(error) = self.player.poll() {
@@ -588,6 +592,13 @@ fn drop_hint(ctx: &egui::Context, colors: Colors) {
 
 #[cfg(test)]
 impl App {
+    pub fn set_project_picker(
+        &mut self,
+        pick: impl Fn(&Path) -> Option<PathBuf> + Send + Sync + 'static,
+    ) {
+        self.jobs.project_picker = Arc::new(pick);
+    }
+
     pub const fn has_document(&self) -> bool {
         self.document.is_some() || self.source.is_some()
     }
@@ -596,7 +607,7 @@ impl App {
     pub fn is_settled(&self) -> bool {
         let loading = self.document.as_ref().is_some_and(|d| d.images.is_busy());
         let decoding = self.player.name().is_some() && self.player.clip().is_none();
-        self.opening.is_none() && !loading && !decoding
+        self.opening.is_none() && !self.building && !loading && !decoding
     }
 
     pub fn project(&self) -> Option<&Arc<Project>> {

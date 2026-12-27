@@ -1,3 +1,5 @@
+mod session;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -6,7 +8,6 @@ use std::sync::{Arc, RwLock};
 
 use fission_core::Project;
 use fission_core::format::format_event;
-mod session;
 use fission_core::xref::XrefTarget;
 use fission_mfa::view::SourceProject;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -615,6 +616,9 @@ impl FissionServer {
         if let Some(index) = args.frame_index {
             proj.frame(index)?;
         }
+        if limit == 0 {
+            return json_ok(&json!({"query": args.query, "match_count": 0, "matches": []}));
+        }
         'outer: for sheet in proj
             .frames()
             .filter(|s| args.frame_index.is_none_or(|i| i == s.frame().index))
@@ -1002,4 +1006,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_mfa::{FrameEntry, Mfa, frame::Frame};
+
+    fn response(result: Result<CallToolResult, McpError>) -> Value {
+        serde_json::from_str(&result.unwrap().content[0].as_text().unwrap().text).unwrap()
+    }
+
+    #[test]
+    fn project_sessions_preserve_frame_indices_and_close() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("sample.MFA");
+        let project = Mfa {
+            frames: vec![
+                FrameEntry::Unread {
+                    bytes: vec![1, 2],
+                    reason: String::new(),
+                },
+                FrameEntry::Frame(Box::new(Frame {
+                    name: "Second".into(),
+                    ..Frame::default()
+                })),
+            ],
+            ..Mfa::default()
+        };
+        fs::write(&file, project.to_bytes()).unwrap();
+        let server = FissionServer::new();
+        let opened = response(server.open_project(Parameters(OpenProjectArgs {
+            path: file.to_string_lossy().into_owned(),
+        })));
+        let id = opened["project_id"].as_str().unwrap();
+        let args = || {
+            Parameters(ProjectIdArgs {
+                project_id: id.into(),
+            })
+        };
+        assert_eq!(opened["summary"]["frame_count"], 2);
+        assert_eq!(opened["summary"]["readable_frames"], 1);
+        let frames = response(server.list_frames(args()));
+        assert_eq!(frames["frames"][0]["index"], 1);
+        let sheet = |frame_index| {
+            server.get_project_sheet(Parameters(ProjectSheetArgs {
+                project_id: id.into(),
+                frame_index: Some(frame_index),
+            }))
+        };
+        assert!(sheet(0).is_err());
+        assert!(
+            response(sheet(1))["pseudocode"]
+                .as_str()
+                .unwrap()
+                .contains("Second")
+        );
+        assert!(server.list_chunks(args()).is_err());
+        assert_eq!(response(server.close_project(args()))["closed"], true);
+        assert!(server.list_frames(args()).is_err());
+    }
 }

@@ -9,7 +9,7 @@ use fission_core::ast::{
     FrameLayer, ObjectInfo, ScalarValue, builtin_object_type_name,
 };
 use fission_core::chunks::ParseContext;
-use fission_core::error::Result;
+use fission_core::error::{FissionError, Result};
 use fission_core::format::{Names, format_sheet, frame_heading};
 use fission_core::parse::events::parse_event_block;
 
@@ -98,16 +98,27 @@ impl ProjectView {
             .settings
             .extensions
             .iter()
-            .map(|e| ExtensionInfo {
-                handle: e.handle as i16,
-                object_type: FIRST_EXTENSION_TYPE + e.handle as i16,
-                magic_number: e.magic as i32,
-                version_ls: 0,
-                version_ms: 0,
-                name: e.file.to_string(),
-                sub_type: e.sub_type.to_string(),
+            .map(|e| {
+                let object_type = i16::try_from(e.handle)
+                    .ok()
+                    .and_then(|h| FIRST_EXTENSION_TYPE.checked_add(h))
+                    .ok_or_else(|| {
+                        FissionError::Unsupported(format!(
+                            "extension handle {} is out of range",
+                            e.handle
+                        ))
+                    })?;
+                Ok(ExtensionInfo {
+                    handle: e.handle as i16,
+                    object_type,
+                    magic_number: e.magic as i32,
+                    version_ls: 0,
+                    version_ms: 0,
+                    name: e.file.to_string(),
+                    sub_type: e.sub_type.to_string(),
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let names = |variables: &[Variable]| {
             variables
                 .iter()
