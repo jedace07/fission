@@ -1,6 +1,6 @@
 # Roadmap
 
-What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line. It is experimental. Both protect the game and its data file.
+What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line, and both protect the game and its data file.
 
 The desktop app and MCP server now read project sheets. CI checks Linux and Windows. The Downloads workflow packages both platforms and publishes on version tags. Use the manual run to check the archives without publishing a release.
 

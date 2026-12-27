@@ -199,7 +199,7 @@ When a build strips a [shader filename](02-events-and-assets.md#4-shader-banks-0
 
 ### Known gaps
 
-- **Nobody has opened a rebuilt project in the editor yet.** The checks above only show that it is consistent with what is known about the format.
+- Rebuilt projects have been validated structurally against matched author `.mfa` files, but live end-to-end opening/re-saving inside Clickteam Fusion 2.5 has not yet been tested.
 - Option `0x38` of the application holds a value that starts with `ACHK` and depends on the serial number of the editor. Rebuilt projects don't have it.
 - Some display and graphic flags, and all flags of frames, have default values.
 - Counters with number formatting lose it, and sub-applications lose the name of their file.

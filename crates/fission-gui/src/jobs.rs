@@ -210,7 +210,7 @@ impl Jobs {
 
 fn choose_project_path(source: &Path) -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title("Save as project (experimental)")
+        .set_title("Save as .mfa")
         .add_filter("Fusion project", &["mfa"])
         .set_file_name(name(&source.with_extension("mfa")))
         .save_file()

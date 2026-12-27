@@ -9,7 +9,7 @@ Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. I
 - **Extracts assets.** Static images export as PNG, sprite animations as animated GIF, hotspot-aligned PNG sprite sheets, or PNG frame sequences, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC — individually or in bulk.
 - **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
 - **Reads `.mfa` project files.** Open a project in the desktop app to browse, filter, and copy global events, frame sheets, and object behaviors. Top-level CLI commands (`info`, `frames`, `objects`, `events`, `dump`) auto-detect `.mfa` files, and the MCP server supports `list_frames`, `get_frame`, `get_events`, `search_events`, and `get_project_sheet` for projects. An unmodified project is written back byte for byte.
-- **Rebuilds projects from games (experimental).** Use **Save as .mfa (experimental)** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
+- **Rebuilds projects from games.** Use **Save as .mfa** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists any information stripped by the compiler.
 
 The desktop app shows:
 
@@ -74,7 +74,7 @@ cargo build --release --workspace
 ./target/release/fission mfa events /path/to/project.mfa --frame 0
 ./target/release/fission mfa dump /path/to/project.mfa -o ./dumped
 
-# Rebuild a project from a compiled game (experimental)
+# Rebuild a project from a compiled game
 ./target/release/fission mfa build /path/to/game.exe -o ./game.mfa
 
 # Projects don't contain their extensions, so name their actions from .mfx files

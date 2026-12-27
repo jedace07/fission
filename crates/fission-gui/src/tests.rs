@@ -303,11 +303,7 @@ fn opens_project_sheets() {
     window.get_by_label("Global events").click();
     window.run_steps(4);
     window.get_by_label("No global events");
-    assert!(
-        window
-            .query_by_label("Save as .mfa (experimental)")
-            .is_none()
-    );
+    assert!(window.query_by_label("Save as .mfa").is_none());
 }
 
 #[test]
@@ -329,7 +325,7 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     settle(&mut window);
     // Cancel from the button, then try a protected path with the shortcut.
     window.state_mut().set_project_picker(|_| None);
-    window.get_by_label("Save as .mfa (experimental)").click();
+    window.get_by_label("Save as .mfa").click();
     settle(&mut window);
     assert!(window.query_by_label("Copy notes").is_none());
     window
@@ -337,7 +333,7 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
         .set_project_picker(|path| Some(path.with_extension("dat")));
     window.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
     settle(&mut window);
-    window.get_by_label("Save as project (experimental)");
+    window.get_by_label("Project build report");
     window.get_by_label_contains("can't replace");
     window.get_by_label("Copy notes");
     window.get_by_label("Close").click();
@@ -383,7 +379,7 @@ fn saves_and_reopens_project() {
     window
         .state_mut()
         .set_project_picker(move |_| Some(file.clone()));
-    window.get_by_label("Save as .mfa (experimental)").click();
+    window.get_by_label("Save as .mfa").click();
     settle(&mut window);
     window.get_by_label_contains("Saved ");
     window.get_by_label("Copy notes");

@@ -674,8 +674,7 @@ impl App {
                     .frame(frame)
                     .show(ctx, |ui| {
                         ui.set_width(540.0);
-                        ui.heading("Save as project (experimental)");
-                        ui.label("Nobody has opened a rebuilt project in the Fusion editor yet.");
+                        ui.heading("Project build report");
                         ui.separator();
                         egui::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.5)

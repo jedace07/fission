@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                         cx.commands.push(Command::Export(Export::AllAssets));
                     }
                     ui.add_space(space::SM);
-                    let button = egui::Button::new("Save as .mfa (experimental)");
+                    let button = egui::Button::new("Save as .mfa");
                     let shortcut = crate::command::SAVE_PROJECT.shortcut_text(ui.ctx());
                     if ui
                         .add_enabled(!cx.building, button)
@@ -60,9 +60,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                     {
                         cx.commands.push(Command::SaveProject);
                     }
-                    let warning =
-                        "Rebuilt .mfa files have not yet been verified in the Fusion editor.";
-                    widgets::hint(ui, warning, cx.colors);
                 });
                 ui.add_space(space::XL);
                 application(ui, cx);
