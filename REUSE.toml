@@ -3,6 +3,7 @@ version = 1
 [[annotations]]
 path = [
     "Cargo.lock",
+    "CHANGELOG.md",
     "README.md",
     "docs/**",
     "crates/fission-core/data/shader-names.txt",

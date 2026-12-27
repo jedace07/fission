@@ -8,7 +8,7 @@ Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. I
 - **Decompiles event sheets.** Groups and child events are nested, and values read like `"Door".AltVal[2] += 5`. Action names come from the built-in objects, from the game's `.mfx` extension files, and from [TOML files](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
 - **Extracts assets.** Images are saved as PNG, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC.
 - **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
-- **Reads `.mfa` project files.** Open a project in the desktop app to browse and copy global events, frame sheets and object behaviors. The MCP server supports `list_frames`, `get_frame`, `get_events` and `search_events` for projects. Use `get_project_sheet` with a frame index for a complete sheet with behaviors, or omit the index for global events. An unmodified project is written back byte for byte.
+- **Reads `.mfa` project files.** Open a project in the desktop app to browse, filter, and copy global events, frame sheets, and object behaviors. Top-level CLI commands (`info`, `frames`, `objects`, `events`, `dump`) auto-detect `.mfa` files, and the MCP server supports `list_frames`, `get_frame`, `get_events`, `search_events`, and `get_project_sheet` for projects. An unmodified project is written back byte for byte.
 - **Rebuilds projects from games (experimental).** Use **Save as project** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
 
 The desktop app shows:
@@ -20,7 +20,7 @@ The desktop app shows:
 
 It has dark and light themes and can follow the KDE color scheme. Press F1 for the keyboard shortcuts.
 
-The MCP server has 20 tools for the same data. One of them extracts `mmfs2.dll` and `.mfx` files, so you can open them in Ghidra.
+The MCP server has 21 tools for the same data. One of them extracts `mmfs2.dll` and `.mfx` files, so you can open them in Ghidra.
 
 ## Workspace crates
 
@@ -101,4 +101,4 @@ The file formats are described in [`docs/format/`](docs/format/):
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The GUI's icons are from [Lucide](https://lucide.dev), under the [ISC license](crates/fission-gui/assets/icons/lucide/LICENSE).
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, and compliant with [REUSE 3.3](REUSE.toml). The GUI's icons are from [Lucide](https://lucide.dev), under the [ISC / MIT licenses](crates/fission-gui/assets/icons/lucide/LICENSE).

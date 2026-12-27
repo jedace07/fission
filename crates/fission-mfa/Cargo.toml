@@ -13,10 +13,12 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-tempfile.workspace = true
 fission-core.workspace = true
 flate2.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

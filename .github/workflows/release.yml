@@ -27,11 +27,36 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
+      - name: Verify tag matches workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag_ver="${GITHUB_REF_NAME#v}"
+          cargo_ver=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          if [ "$tag_ver" != "$cargo_ver" ]; then
+            echo "Tag v$tag_ver does not match Cargo.toml version $cargo_ver" >&2
+            exit 1
+          fi
       - run: cargo build --locked --release --workspace --bins
-      - if: runner.os == 'Linux'
-        run: tar -czf fission-linux-x64.tar.gz -C target/release fission fission-gui fission-mcp
-      - if: runner.os == 'Windows'
-        run: Compress-Archive -Path target/release/fission.exe,target/release/fission-gui.exe,target/release/fission-mcp.exe -DestinationPath fission-windows-x64.zip
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          stage="fission-linux-x64"
+          mkdir -p "$stage/LICENSES"
+          cp target/release/fission target/release/fission-gui target/release/fission-mcp "$stage/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/"
+          cp LICENSES/*.txt "$stage/LICENSES/"
+          cp crates/fission-gui/assets/icons/lucide/LICENSE "$stage/LICENSES/LUCIDE-LICENSE.txt"
+          tar -czf fission-linux-x64.tar.gz "$stage"
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        run: |
+          $stage = "fission-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$stage\LICENSES" | Out-Null
+          Copy-Item target\release\fission.exe, target\release\fission-gui.exe, target\release\fission-mcp.exe, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE "$stage\"
+          Copy-Item LICENSES\*.txt "$stage\LICENSES\"
+          Copy-Item crates\fission-gui\assets\icons\lucide\LICENSE "$stage\LICENSES\LUCIDE-LICENSE.txt"
+          Compress-Archive -Path "$stage" -DestinationPath fission-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: fission-${{ runner.os }}
@@ -50,7 +75,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes fission-*.tar.gz fission-*.zip
+      - name: Generate SHA-256 checksums
+        run: sha256sum fission-*.tar.gz fission-*.zip > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes fission-*.tar.gz fission-*.zip SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
