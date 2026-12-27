@@ -193,7 +193,8 @@ fn details(ui: &mut Ui, cx: &mut Cx<'_>, index: usize) {
             };
             let animated = matches!(
                 &object.visual,
-                Some(ObjectVisual::Active { animations }) if !animations.is_empty()
+                Some(ObjectVisual::Active { animations })
+                    if crate::sprites::has_multiframe_animation(animations)
             );
             ui.horizontal(|ui| {
                 let link = egui::Link::new(RichText::new(&object.name).size(text::LABEL));

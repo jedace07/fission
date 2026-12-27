@@ -21,7 +21,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         cx.place.shader = Some(first.index);
     }
     super::list_panel(ui, cx, |ui, cx| {
-        widgets::caption(ui, &format!("Shaders ({})", shaders.len()), cx.colors);
+        ui.horizontal(|ui| {
+            widgets::caption(ui, &format!("Shaders ({})", shaders.len()), cx.colors);
+            if !shaders.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!cx.exporting, egui::Button::new("Export all…").small())
+                        .on_hover_text("Export every shader to a folder")
+                        .clicked()
+                    {
+                        cx.commands.push(Command::Export(Export::AllShaders));
+                    }
+                });
+            }
+        });
         let selected = cx
             .place
             .shader

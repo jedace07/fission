@@ -138,7 +138,7 @@ impl SpriteViewer {
         let (seq_idx, dir_idx) = if self.object == Some(object) {
             (self.sequence, self.direction)
         } else {
-            (0, 0)
+            (default_sequence(animations), 0)
         };
         let sequence = animations.get(seq_idx)?;
         let direction = sequence.directions.get(dir_idx)?;
@@ -223,7 +223,7 @@ impl SpriteViewer {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, object: u16, animations: &[Animation]) {
         if self.object != Some(object) {
             self.object = Some(object);
-            (self.sequence, self.direction) = (0, 0);
+            (self.sequence, self.direction) = (default_sequence(animations), 0);
             self.restart();
         }
         let colors = cx.colors;
@@ -288,6 +288,21 @@ impl SpriteViewer {
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, "Animation preview"));
         let painter = ui.painter_at(rect);
 
+        // Prefetch up to 64 frames of this sequence so playback stays smooth and steady.
+        for &handle in animation.frames.iter().take(64) {
+            if let Some(index) = sprite_index(cx, handle) {
+                cx.images.get(index);
+            }
+        }
+        // Estimate unloaded frames' hotspot ratio from the first loaded frame so mixing
+        // hotspot-centered frames with unloaded (0, 0) fallback rects doesn't inflate bounds.
+        let hotspot_ratio = animation
+            .frames
+            .iter()
+            .filter_map(|&h| sprite_index(cx, h).and_then(|i| cx.images.peek(i)))
+            .find(|s| s.size.x > 0.0 && s.size.y > 0.0)
+            .map(|s| vec2(s.hotspot.x / s.size.x, s.hotspot.y / s.size.y));
+
         // Images are drawn around their hotspot, and the view fits all of them at once.
         let mut bounds = Rect::NOTHING;
         for handle in &animation.frames {
@@ -301,7 +316,8 @@ impl SpriteViewer {
                 && let (Some(w), Some(h)) = (entry.width, entry.height)
             {
                 let size = vec2(f32::from(w), f32::from(h));
-                bounds = bounds.union(Rect::from_min_size(Pos2::ZERO, size));
+                let hotspot = hotspot_ratio.map_or(Vec2::ZERO, |r| size * r);
+                bounds = bounds.union(Rect::from_min_size(Pos2::ZERO - hotspot, size));
             }
         }
         let bounds = if bounds.is_positive() {
@@ -433,6 +449,21 @@ impl SpriteViewer {
                 }
             });
     }
+}
+
+/// Whether any sequence in `animations` actually animates (has at least one multi-frame direction).
+pub fn has_multiframe_animation(animations: &[Animation]) -> bool {
+    animations
+        .iter()
+        .any(|a| a.directions.iter().any(|d| d.frames.len() > 1))
+}
+
+/// Picks the first multi-frame sequence (skipping 1-frame `Stopped` placeholders), or `0`.
+pub fn default_sequence(animations: &[Animation]) -> usize {
+    animations
+        .iter()
+        .position(|a| a.directions.iter().any(|d| d.frames.len() > 1))
+        .unwrap_or(0)
 }
 
 fn sprite_index(cx: &Cx<'_>, handle: u16) -> Option<usize> {
@@ -615,5 +646,25 @@ mod tests {
     fn direction_eight_points_up() {
         let up = angle(8);
         assert!(up.x.abs() < 0.001 && (up.y + 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn default_sequence_skips_single_frame_stopped_placeholder() {
+        let single = fission_core::ast::Animation {
+            index: 0,
+            directions: vec![AnimationDirection {
+                frames: vec![1],
+                ..animation(50, 1, 0)
+            }],
+        };
+        let multi = fission_core::ast::Animation {
+            index: 12,
+            directions: vec![animation(50, 1, 0)],
+        };
+        assert_eq!(super::default_sequence(&[single.clone(), multi]), 1);
+        assert_eq!(super::default_sequence(std::slice::from_ref(&single)), 0);
+        assert!(!super::has_multiframe_animation(std::slice::from_ref(
+            &single
+        )));
     }
 }

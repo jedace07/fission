@@ -752,7 +752,8 @@ fn count_of(project: &Project, section: Section) -> Option<usize> {
             .filter(|o| {
                 matches!(
                     &o.visual,
-                    Some(fission_core::ast::ObjectVisual::Active { animations }) if !animations.is_empty()
+                    Some(fission_core::ast::ObjectVisual::Active { animations })
+                        if crate::sprites::has_multiframe_animation(animations)
                 )
             })
             .count(),

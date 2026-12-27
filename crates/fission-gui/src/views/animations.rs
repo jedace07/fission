@@ -8,21 +8,23 @@ use eframe::egui::{self, RichText, Ui};
 use fission_core::ast::{Animation, ObjectInfo, ObjectVisual};
 use fission_core::format::animation_name;
 
+use crate::command::{Command, Export};
 use crate::cx::Cx;
 use crate::icons::Icon;
-use crate::sprites::SpriteViewer;
+use crate::sprites::{self, SpriteViewer};
 use crate::style::text;
 use crate::widgets::{self, Row};
 
 #[derive(Default)]
 pub struct Animations {
     filter: String,
+    show_single_frame: bool,
     viewer: SpriteViewer,
 }
 
 impl Animations {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
-        let animated: Vec<(&ObjectInfo, &[Animation])> = cx
+        let all_active: Vec<(&ObjectInfo, &[Animation])> = cx
             .project
             .objects()
             .iter()
@@ -34,7 +36,7 @@ impl Animations {
             })
             .collect();
 
-        if animated.is_empty() {
+        if all_active.is_empty() {
             super::body(ui, cx, |ui, cx| {
                 let detail = "This project has no Active objects with animations.";
                 widgets::empty_state(ui, Icon::Play, "No animations", detail, cx.colors);
@@ -42,16 +44,36 @@ impl Animations {
             return;
         }
 
+        let has_multiframe = all_active
+            .iter()
+            .any(|(_, anims)| sprites::has_multiframe_animation(anims));
+        // If another view jumped here for a 1-frame Active object, reveal 1-frame entries too.
+        if let Some(handle) = cx.place.animation_object
+            && all_active
+                .iter()
+                .any(|(o, anims)| o.handle == handle && !sprites::has_multiframe_animation(anims))
+        {
+            self.show_single_frame = true;
+        }
+        let include_single = self.show_single_frame || !has_multiframe;
+        let animated: Vec<(&ObjectInfo, &[Animation])> = all_active
+            .iter()
+            .copied()
+            .filter(|(_, anims)| include_single || sprites::has_multiframe_animation(anims))
+            .collect();
+
         // Default to the first animated object so opening Animations shows a live preview immediately.
         if cx
             .place
             .animation_object
             .is_none_or(|h| !animated.iter().any(|(o, _)| o.handle == h))
         {
-            cx.place.animation_object = Some(animated[0].0.handle);
+            cx.place.animation_object = animated.first().map(|(o, _)| o.handle);
         }
 
-        super::list_panel(ui, cx, |ui, cx| self.list(ui, cx, &animated));
+        super::list_panel(ui, cx, |ui, cx| {
+            self.list(ui, cx, &animated, has_multiframe);
+        });
 
         let Some(&(object, animations)) = cx
             .place
@@ -87,12 +109,34 @@ impl Animations {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, animated: &[(&ObjectInfo, &[Animation])]) {
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx<'_>,
+        animated: &[(&ObjectInfo, &[Animation])],
+        has_multiframe: bool,
+    ) {
         let colors = cx.colors;
-        let title = format!("Animations ({})", widgets::count(animated.len()));
-        widgets::caption(ui, &title, colors);
+        ui.horizontal(|ui| {
+            let title = format!("Animations ({})", widgets::count(animated.len()));
+            widgets::caption(ui, &title, colors);
+            if has_multiframe {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!cx.exporting, egui::Button::new("Export all…").small())
+                        .on_hover_text("Export every multi-frame animation as a GIF to a folder")
+                        .clicked()
+                    {
+                        cx.commands.push(Command::Export(Export::AllAnimations));
+                    }
+                });
+            }
+        });
         let hint = "Filter animated objects";
         widgets::filter_field(ui, &mut self.filter, hint, cx.input, colors);
+        if has_multiframe {
+            ui.checkbox(&mut self.show_single_frame, "Include 1-frame objects");
+        }
 
         let needle = self.filter.trim().to_lowercase();
         let shown: Vec<(&ObjectInfo, &[Animation])> = animated

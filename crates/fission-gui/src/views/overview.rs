@@ -24,9 +24,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                 tiles(ui, cx);
                 ui.add_space(space::XL);
                 ui.horizontal_wrapped(|ui| {
+                    let has_animations = cx.project.objects().iter().any(|o| {
+                        matches!(
+                            &o.visual,
+                            Some(fission_core::ast::ObjectVisual::Active { animations })
+                                if crate::sprites::has_multiframe_animation(animations)
+                        )
+                    });
                     let has_assets = !cx.project.image_entries().is_empty()
-                        || !cx.project.sound_entries().is_empty()
-                        || !cx.project.shaders().is_empty();
+                        || has_animations
+                        || !cx.project.sound_entries().is_empty();
                     let export_btn = egui::Button::new("Export all assets…")
                         .fill(theme::mix(
                             cx.colors.panel,
@@ -37,7 +44,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                     if ui
                         .add_enabled(has_assets && !cx.exporting, export_btn)
                         .on_hover_text(
-                            "Export all images, sounds, and shaders to a folder (use Animations to export GIFs)",
+                            "Export all images, animations (GIFs), and sounds to a folder",
                         )
                         .clicked()
                     {
@@ -53,7 +60,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                     {
                         cx.commands.push(Command::SaveProject);
                     }
-                    let warning = "Rebuilt .mfa files have not yet been verified in the Fusion editor.";
+                    let warning =
+                        "Rebuilt .mfa files have not yet been verified in the Fusion editor.";
                     widgets::hint(ui, warning, cx.colors);
                 });
                 ui.add_space(space::XL);
@@ -74,7 +82,8 @@ fn tiles(ui: &mut Ui, cx: &mut Cx<'_>) {
         .filter(|o| {
             matches!(
                 &o.visual,
-                Some(fission_core::ast::ObjectVisual::Active { animations }) if !animations.is_empty()
+                Some(fission_core::ast::ObjectVisual::Active { animations })
+                    if crate::sprites::has_multiframe_animation(animations)
             )
         })
         .count();

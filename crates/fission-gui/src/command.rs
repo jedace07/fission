@@ -62,7 +62,9 @@ pub enum Export {
         object: u16,
     },
     AllImages,
+    AllAnimations,
     AllSounds,
+    AllShaders,
     AllAssets,
 }
 

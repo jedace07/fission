@@ -4,6 +4,7 @@
 
 //! File dialogs and exports, which run on their own thread so the window stays responsive.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -289,7 +290,9 @@ impl PreparedExport {
                 Export::AnimationFrames { .. }
                 | Export::ObjectAnimations { .. }
                 | Export::AllImages
+                | Export::AllAnimations
                 | Export::AllSounds
+                | Export::AllShaders
                 | Export::AllAssets => Err("expected a folder export".into()),
             },
         }
@@ -300,7 +303,9 @@ const fn export_status_label(export: Export) -> &'static str {
     match export {
         Export::AllAssets => "Exporting all assets…",
         Export::AllImages => "Exporting all images…",
+        Export::AllAnimations => "Exporting all animations…",
         Export::AllSounds => "Exporting all sounds…",
+        Export::AllShaders => "Exporting all shaders…",
         Export::ObjectAnimations { .. } => "Exporting object animations…",
         Export::AnimationGif { .. } => "Encoding animated GIF…",
         Export::AnimationSheet { .. } => "Encoding sprite sheet…",
@@ -318,7 +323,9 @@ const fn folder_export_title(export: Export) -> Option<&'static str> {
         Export::AnimationFrames { .. } => Some("Choose folder for animation frames"),
         Export::ObjectAnimations { .. } => Some("Choose folder for object animations"),
         Export::AllImages => Some("Choose folder to export all images"),
+        Export::AllAnimations => Some("Choose folder to export all animations"),
         Export::AllSounds => Some("Choose folder to export all sounds"),
+        Export::AllShaders => Some("Choose folder to export all shaders"),
         Export::AllAssets => Some("Choose folder to export all assets"),
         _ => None,
     }
@@ -437,10 +444,24 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
                 skipped,
             ))
         }
+        Export::AllAnimations => {
+            let (exported, skipped) = export_all_animations(project, folder)?;
+            Ok(format_skipped(
+                format!("Exported {exported} animations to {}", name(folder)),
+                skipped,
+            ))
+        }
         Export::AllSounds => {
             let (exported, skipped) = export_all_sounds(project, folder)?;
             Ok(format_skipped(
                 format!("Exported {exported} sounds to {}", name(folder)),
+                skipped,
+            ))
+        }
+        Export::AllShaders => {
+            let (exported, skipped) = export_all_shaders(project, folder)?;
+            Ok(format_skipped(
+                format!("Exported {exported} shaders to {}", name(folder)),
                 skipped,
             ))
         }
@@ -450,22 +471,19 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
             } else {
                 export_all_images(project, &folder.join("images"))?
             };
+            let (animations, skipped_animations) =
+                export_all_animations(project, &folder.join("animations"))?;
             let (sounds, skipped_sounds) = if project.sound_entries().is_empty() {
                 (0, 0)
             } else {
                 export_all_sounds(project, &folder.join("sounds"))?
             };
-            let (shaders, skipped_shaders) = if project.shaders().is_empty() {
-                (0, 0)
-            } else {
-                export_all_shaders(project, &folder.join("shaders"))?
-            };
             Ok(format_skipped(
                 format!(
-                    "Exported {images} images, {sounds} sounds, {shaders} shaders to {}",
+                    "Exported {images} images, {animations} animations, {sounds} sounds to {}",
                     name(folder)
                 ),
-                skipped_images + skipped_sounds + skipped_shaders,
+                skipped_images + skipped_animations + skipped_sounds,
             ))
         }
         _ => Err("expected a folder export".into()),
@@ -492,6 +510,69 @@ fn export_all_images(project: &Project, folder: &Path) -> Result<(usize, usize),
             exported += 1;
         } else {
             skipped += 1;
+        }
+    }
+    Ok((exported, skipped))
+}
+
+fn export_all_animations(project: &Project, folder: &Path) -> Result<(usize, usize), String> {
+    let text = |e: fission_core::error::FissionError| e.to_string();
+    let protected = project.protected_paths();
+    let rate = project
+        .app_header()
+        .map_or(60.0, |h| h.frame_rate.max(1) as f32);
+
+    // Count sanitized object stems so objects sharing the same name (e.g. multiple "Active")
+    // get disambiguated with their handle instead of overwriting each other.
+    let mut stem_counts: HashMap<String, usize> = HashMap::new();
+    for obj in project.objects() {
+        if let Some(ObjectVisual::Active { animations }) = &obj.visual
+            && crate::sprites::has_multiframe_animation(animations)
+        {
+            *stem_counts
+                .entry(sanitize_file_stem(&obj.name))
+                .or_default() += 1;
+        }
+    }
+
+    let (mut exported, mut skipped) = (0usize, 0usize);
+    for obj in project.objects() {
+        let Some(ObjectVisual::Active { animations }) = &obj.visual else {
+            continue;
+        };
+        if !crate::sprites::has_multiframe_animation(animations) {
+            continue;
+        }
+        let obj_stem = sanitize_file_stem(&obj.name);
+        let prefix = if stem_counts.get(&obj_stem).copied().unwrap_or(0) > 1 {
+            format!("{obj_stem}_{}", obj.handle)
+        } else {
+            obj_stem
+        };
+        for seq in animations {
+            for dir in &seq.directions {
+                if dir.frames.len() <= 1 {
+                    continue;
+                }
+                let frames: Vec<DecodedImage> = dir
+                    .frames
+                    .iter()
+                    .filter_map(|&h| project.decode_image_by_handle(u32::from(h)).ok())
+                    .filter(|img| img.width > 0 && img.height > 0)
+                    .collect();
+                if frames.len() <= 1 {
+                    skipped += 1;
+                    continue;
+                }
+                let Ok(gif) = encode_animation_gif(&frames, dir.max_speed, dir.repeat, rate) else {
+                    skipped += 1;
+                    continue;
+                };
+                let seq_stem = sanitize_file_stem(&animation_name(seq.index));
+                let file = format!("{prefix}_{seq_stem}_dir{:02}.gif", dir.direction);
+                write_file_atomic(&folder.join(file), &gif, &protected, true).map_err(text)?;
+                exported += 1;
+            }
         }
     }
     Ok((exported, skipped))
@@ -637,7 +718,9 @@ fn prepare(project: &Project, export: Export) -> Result<PreparedExport, String> 
         Export::AnimationFrames { .. }
         | Export::ObjectAnimations { .. }
         | Export::AllImages
+        | Export::AllAnimations
         | Export::AllSounds
+        | Export::AllShaders
         | Export::AllAssets => Err("expected a folder export".into()),
     }
 }
