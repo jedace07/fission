@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Lucide control icons, rasterized once per physical pixel size.
 
 use std::collections::HashMap;

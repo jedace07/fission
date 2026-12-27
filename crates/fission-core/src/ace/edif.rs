@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ACE titles from the JSON description that Edif and `DarkEdif` extensions embed.
 
 use super::{ExtensionAceSchema, action_key, condition_key, expression_key};

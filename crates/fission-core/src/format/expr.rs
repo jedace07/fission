@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Expression token stream pretty-printing and call-parenthesis disambiguation.
 
 use std::fmt::Write;

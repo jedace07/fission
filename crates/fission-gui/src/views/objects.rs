@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Object definitions with a preview of how each one looks.
 
 use eframe::egui::{self, Rect, RichText, Sense, Ui, WidgetInfo, pos2};

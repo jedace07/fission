@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Event sheets, with what the event editor remembers about them.
 
 use fission_core::error::Result;

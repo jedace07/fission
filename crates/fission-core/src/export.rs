@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Safe file-export helpers shared by CLI, MCP, GUI, and MFA reconstruction.
 
 use std::fs;

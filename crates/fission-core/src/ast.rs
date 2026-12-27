@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use serde::Serialize;
 
 /// Player control configuration stored in `AppHeader` (`0x2223`).

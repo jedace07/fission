@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! ACE titles from classic SDK extensions, recovered statically from the PE file.
 //!
 //! The Fusion extension SDK keeps one `short` array per ACE kind, with titles in the module's

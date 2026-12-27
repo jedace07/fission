@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Reader and lossless writer for Clickteam Fusion `.mfa` project files.
 //!
 //! [`Mfa`] mirrors the file field by field, so [`Mfa::to_bytes`] reproduces an unmodified project

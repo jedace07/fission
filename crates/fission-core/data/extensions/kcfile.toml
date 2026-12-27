@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jed Ace
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 # Used for builds that carry no titles. The numbering matches builds of the same extension that do.
 extension = "kcfile.mfx"
 

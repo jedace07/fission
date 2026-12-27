@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Parameter formatting and static lookup tables (keys, joysticks, animations, ink effects).
 
 use std::fmt::Write;

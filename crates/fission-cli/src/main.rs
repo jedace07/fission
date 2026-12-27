@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;

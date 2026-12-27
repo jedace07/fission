@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use fission_core::ast::{
     END_CHILD_EVENTS, Event, FrameEvents, INHERIT_SELECTION, ParameterValue, QUALIFIER_BIT,
     ScalarValue,

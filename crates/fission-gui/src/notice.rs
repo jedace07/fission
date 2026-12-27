@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Short messages that appear over the window and go away by themselves.
 
 use std::time::{Duration, Instant};

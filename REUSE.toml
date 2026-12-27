@@ -1,0 +1,50 @@
+version = 1
+
+[[annotations]]
+path = [
+    "Cargo.lock",
+    "README.md",
+    "docs/**",
+    "crates/fission-core/data/shader-names.txt",
+]
+SPDX-FileCopyrightText = "2026 Jed Ace"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = "LICENSE-MIT"
+SPDX-FileCopyrightText = "2026 Jed Ace"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "LICENSE-APACHE"
+SPDX-FileCopyrightText = "2004 The Apache Software Foundation"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "crates/fission-gui/assets/icons/lucide/*.svg"
+SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
+SPDX-License-Identifier = "ISC"
+
+[[annotations]]
+path = [
+    "crates/fission-gui/assets/icons/lucide/LICENSE",
+    "crates/fission-gui/assets/icons/lucide/arrow-left.svg",
+    "crates/fission-gui/assets/icons/lucide/arrow-right.svg",
+    "crates/fission-gui/assets/icons/lucide/chevron-down.svg",
+    "crates/fission-gui/assets/icons/lucide/chevron-right.svg",
+    "crates/fission-gui/assets/icons/lucide/crosshair.svg",
+    "crates/fission-gui/assets/icons/lucide/download.svg",
+    "crates/fission-gui/assets/icons/lucide/hash.svg",
+    "crates/fission-gui/assets/icons/lucide/minus.svg",
+    "crates/fission-gui/assets/icons/lucide/plus.svg",
+    "crates/fission-gui/assets/icons/lucide/search.svg",
+    "crates/fission-gui/assets/icons/lucide/square.svg",
+    "crates/fission-gui/assets/icons/lucide/type.svg",
+    "crates/fission-gui/assets/icons/lucide/x.svg",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2026 Lucide Icons and Contributors",
+    "2013-present Cole Bemis",
+]
+SPDX-License-Identifier = "ISC AND MIT"

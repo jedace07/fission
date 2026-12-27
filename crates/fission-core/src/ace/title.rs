@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Event-editor titles: text with placeholders for the object and the ACE's parameters.
 
 #[derive(Debug, Clone, PartialEq, Eq)]

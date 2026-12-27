@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! What the user can ask for, and the keyboard shortcuts that ask for it.
 
 use std::path::PathBuf;

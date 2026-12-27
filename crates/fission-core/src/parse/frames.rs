@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use crate::ast::{Frame, FrameEvents, FrameInstance, FrameLayer};
 use crate::chunks::{ParseContext, chunk_id, decode_chunk_payload, scan_chunks};
 use crate::error::Result;

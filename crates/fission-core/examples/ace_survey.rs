@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Surveys ACE usage across a corpus: for every `(kind, object type, num)` prints how often it is
 //! used, which parameter-code signatures occur, the current name, and one formatted sample.
 //!

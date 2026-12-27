@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jed Ace
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 [package]
 name = "fission-core"
 description = "Clickteam Fusion 2.5 / 2.5+ container, chunk, event, xref, and asset library"

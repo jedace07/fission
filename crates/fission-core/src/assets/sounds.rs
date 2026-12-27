@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Lazy indexing and on-demand decoding for `SoundBank` (`0x6668`).
 
 use std::io::Read;

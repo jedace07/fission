@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use encoding_rs::WINDOWS_1252;
 
 use crate::error::{FissionError, Result};

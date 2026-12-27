@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The playback bar, shown in every section while a sound is loaded.
 
 use std::time::Duration;

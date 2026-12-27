@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Undoes build 284+ / 296+ compiler optimizations back into editor-format ACEs.
 
 use fission_core::ast::{

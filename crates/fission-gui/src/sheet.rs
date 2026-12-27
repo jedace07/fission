@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! A scrollable list of formatted events that stays fast with tens of thousands of lines.
 
 use std::collections::HashSet;

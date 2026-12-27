@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! File dialogs and exports, which run on their own thread so the window stays responsive.
 
 use std::path::{Path, PathBuf};

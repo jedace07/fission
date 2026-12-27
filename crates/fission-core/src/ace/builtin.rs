@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Titles of Fusion's built-in actions, conditions, and expressions.
 //!
 //! Titles use the [`AceTitle`](super::AceTitle) placeholders. A leading `.` marks a property that

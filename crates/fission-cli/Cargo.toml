@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jed Ace
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 [package]
 name = "fission-cli"
 description = "Scriptable CLI for inspecting and decompiling Clickteam Fusion projects"

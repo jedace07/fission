@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! What the project is and how much of everything it has.
 
 use eframe::egui::{self, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};

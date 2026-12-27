@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, FissionError>;

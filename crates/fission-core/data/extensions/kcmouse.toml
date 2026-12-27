@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jed Ace
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 # Names marked as inferred describe how games use the extension.
 # They are not the wording shown in the Fusion editor.
 extension = "kcmouse.mfx"

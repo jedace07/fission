@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use crate::ast::{
     AppHeader, BinaryFileEntry, ExtensionInfo, GlobalString, GlobalValue, PlayerControl,
     ScalarValue,

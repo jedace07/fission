@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Converts objects from the properties that the runtime needs to what the editor stores.
 
 use fission_core::Project;

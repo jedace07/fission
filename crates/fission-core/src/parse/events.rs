@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use crate::ast::{
     Action, Condition, Event, ExpressionData, ExpressionToken, FrameEvents, PackedVariableEntry,
     Parameter, ParameterValue, Placement, Qualifier, ScalarValue, has_instance_handle, is_object,

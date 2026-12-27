@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Sends a [`Voice`] to the system's audio device.
 
 #[cfg(all(unix, not(target_os = "macos")))]

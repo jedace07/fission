@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Wire-level reader and writer for compiled/project event blocks.
 
 use fission_core::ast::{ScalarValue, has_instance_handle};

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Shader sources, or what compiled shaders say about themselves.
 
 use eframe::egui::{self, RichText, Ui};

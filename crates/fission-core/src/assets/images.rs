@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Lazy indexing and pixel decoding for `ImageBank` (`0x6666`) and `.mfa` image records.
 
 use std::borrow::Cow;

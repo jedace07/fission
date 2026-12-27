@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jed Ace
+#
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 [package]
 name = "fission-mcp"
 description = "Model Context Protocol (MCP) server for inspecting and reverse-engineering Clickteam Fusion projects"

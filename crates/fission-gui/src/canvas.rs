@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! An interactive preview of a frame as it looks when it starts.
 
 use std::collections::HashSet;

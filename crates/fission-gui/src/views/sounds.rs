@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The sound bank. Playback controls live in the bar at the bottom of the window.
 
 use eframe::egui::{self, Ui};

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Decodes images in the background and keeps the recently used ones as textures.
 
 use std::collections::HashMap;

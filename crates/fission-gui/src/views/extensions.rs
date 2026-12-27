@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Extensions the project uses and where their names come from.
 
 use eframe::egui::{self, RichText, Stroke, Ui};

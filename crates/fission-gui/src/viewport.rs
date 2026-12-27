@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! A surface that pans and zooms, shared by the frame canvas and the image viewers.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Ui, Vec2};

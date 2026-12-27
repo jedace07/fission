@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Refined palette system and `egui` theming (including KDE `kdeglobals` detection).
 
 use std::path::PathBuf;

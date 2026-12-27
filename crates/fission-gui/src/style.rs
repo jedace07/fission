@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Design tokens shared by every component: spacing, sizes, radii, text, and motion.
 
 use eframe::egui::Margin;

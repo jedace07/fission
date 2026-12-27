@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Desktop inspector for games made with Clickteam Fusion.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]

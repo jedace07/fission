@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Rewrites the events of a compiled game the way projects store them.
 //!
 //! Games before build 284 use the encoding of project files. Later compilers change the framing,

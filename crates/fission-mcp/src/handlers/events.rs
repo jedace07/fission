@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 use fission_core::xref::XrefTarget;
 use rmcp::ErrorData as McpError;
 use rmcp::model::CallToolResult;

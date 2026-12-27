@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Jed Ace
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! The image bank as a grid of thumbnails with a zoomable view of the selected image.
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo, vec2};
