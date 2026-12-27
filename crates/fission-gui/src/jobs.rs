@@ -466,28 +466,61 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
             ))
         }
         Export::AllAssets => {
+            let dir_name = project_export_dir(project);
+            let target = if folder
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&dir_name))
+            {
+                folder.to_path_buf()
+            } else {
+                folder.join(&dir_name)
+            };
             let (images, skipped_images) = if project.image_entries().is_empty() {
                 (0, 0)
             } else {
-                export_all_images(project, &folder.join("images"))?
+                export_all_images(project, &target.join("images"))?
             };
             let (animations, skipped_animations) =
-                export_all_animations(project, &folder.join("animations"))?;
+                export_all_animations(project, &target.join("animations"))?;
             let (sounds, skipped_sounds) = if project.sound_entries().is_empty() {
                 (0, 0)
             } else {
-                export_all_sounds(project, &folder.join("sounds"))?
+                export_all_sounds(project, &target.join("sounds"))?
             };
             Ok(format_skipped(
                 format!(
                     "Exported {images} images, {animations} animations, {sounds} sounds to {}",
-                    name(folder)
+                    name(&target)
                 ),
                 skipped_images + skipped_animations + skipped_sounds,
             ))
         }
         _ => Err("expected a folder export".into()),
     }
+}
+
+fn project_export_dir(project: &Project) -> String {
+    let summary = project.summary();
+    let raw = summary
+        .app_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                project
+                    .package()
+                    .container()
+                    .source_path()
+                    .file_stem()
+                    .map_or_else(
+                        || "fission_assets".to_owned(),
+                        |s| s.to_string_lossy().into_owned(),
+                    )
+            },
+            str::to_owned,
+        );
+    sanitize_file_stem(&raw)
 }
 
 fn format_skipped(summary: String, skipped: usize) -> String {
