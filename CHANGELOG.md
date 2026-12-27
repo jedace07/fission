@@ -4,6 +4,14 @@ All notable changes to Fission are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-27
+
+### Fixed
+- **Animation playback & framing (`fission-gui`):** Prefetch up to 64 frames of the active animation sequence and estimate unloaded frames' hotspot ratio from the first loaded frame, fixing the initial zoom-out and end-of-sequence resize snap.
+- **Animations browser (`fission-gui`):** Default `SpriteViewer` to the first multi-frame sequence (skipping 1-frame `Stopped` placeholders), filter the Animations list and counts to multi-frame animated objects by default (with an **Include 1-frame objects** toggle), and add **Export all…** directly in **Animations** and **Shaders**.
+- **Bulk asset export (`fission-gui`):** **Overview → Export all assets…** now exports `images/`, `animations/` (hotspot-aligned multi-frame GIFs with handle disambiguation on duplicate object names), and `sounds/`, instead of lumping shaders into asset export.
+- **`.mfa` reconstruction parity (`fission-core`, `fission-mfa`):** Verified against a matched author-saved Fusion 2.5+ `.mfa` + compiled `.exe` pair; fixed 24-bit color-key preservation in `StoredImage::into_24_bit` (eliminating unnecessary alpha planes on Fusion 2.5+ color-keyed images), restored `Object.anti_aliasing` from `ink_effect`, resolved real extension display names from ACE schemas, and normalized unpacked `.dat` `build_file` paths to `.exe`.
+
 ## [0.1.0] - 2026-12-26
 
 Initial public release of Fission: desktop app (`fission-gui`), command-line tool (`fission`), and MCP server (`fission-mcp`) for inspecting and decompiling Clickteam Fusion 2.5 / 2.5+ games and `.mfa` projects.

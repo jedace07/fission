@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -21,8 +21,8 @@ repository = "https://github.com/jedace07/fission"
 authors = ["Jed Ace"]
 
 [workspace.dependencies]
-fission-core = { path = "crates/fission-core", version = "0.1.0" }
-fission-mfa = { path = "crates/fission-mfa", version = "0.1.0" }
+fission-core = { path = "crates/fission-core", version = "0.1.1" }
+fission-mfa = { path = "crates/fission-mfa", version = "0.1.1" }
 clap = { version = "4.6", features = ["derive"] }
 eframe = { version = "0.38", features = ["persistence"] }
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }

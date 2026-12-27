@@ -1457,7 +1457,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fission-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "fission-core",
@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "fission-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "fission-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "fission-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fission-core",
  "fission-mfa",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "fission-mfa"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fission-core",
  "flate2",
