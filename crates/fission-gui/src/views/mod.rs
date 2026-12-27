@@ -4,6 +4,7 @@
 
 //! The pages of the application, one per section.
 
+pub mod animations;
 pub mod chunks;
 pub mod extensions;
 pub mod frames;
@@ -31,6 +32,7 @@ pub struct Views {
     objects: objects::Objects,
     globals: globals::Globals,
     images: images::Images,
+    animations: animations::Animations,
     sounds: sounds::Sounds,
     references: references::References,
     chunks: chunks::Chunks,
@@ -45,6 +47,7 @@ impl Views {
             Section::Globals => self.globals.show(ui, cx),
             Section::Extensions => extensions::show(ui, cx),
             Section::Images => self.images.show(ui, cx),
+            Section::Animations => self.animations.show(ui, cx),
             Section::Sounds => self.sounds.show(ui, cx),
             Section::Shaders => shaders::show(ui, cx),
             Section::References => self.references.show(ui, cx),

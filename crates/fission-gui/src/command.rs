@@ -33,7 +33,7 @@ pub enum Command {
     Quit,
 }
 
-/// Something that can be saved to a file.
+/// Something that can be saved to a file or folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Export {
     Image(usize),
@@ -41,6 +41,27 @@ pub enum Export {
     Events(usize),
     Shader(usize),
     Chunk(usize),
+    AnimationGif {
+        object: u16,
+        sequence: usize,
+        direction: usize,
+    },
+    AnimationSheet {
+        object: u16,
+        sequence: usize,
+        direction: usize,
+    },
+    AnimationFrames {
+        object: u16,
+        sequence: usize,
+        direction: usize,
+    },
+    ObjectAnimations {
+        object: u16,
+    },
+    AllImages,
+    AllSounds,
+    AllAssets,
 }
 
 /// Requests that mean something only to the open view.

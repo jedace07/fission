@@ -156,6 +156,14 @@ fn renders_every_section() {
         ),
         ("image", base.with_image(40)),
         (
+            "animations",
+            Place {
+                section: Section::Animations,
+                animation_object: animated,
+                ..base.clone()
+            },
+        ),
+        (
             "sounds",
             Place {
                 section: Section::Sounds,

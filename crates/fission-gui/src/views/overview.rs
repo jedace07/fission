@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 
-use crate::command::Command;
+use crate::command::{Command, Export};
 use crate::cx::Cx;
 use crate::icons;
 use crate::place::Section;
@@ -24,6 +24,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                 tiles(ui, cx);
                 ui.add_space(space::XL);
                 ui.horizontal_wrapped(|ui| {
+                    let has_assets = !cx.project.image_entries().is_empty()
+                        || !cx.project.sound_entries().is_empty()
+                        || !cx.project.shaders().is_empty();
+                    if ui
+                        .add_enabled(has_assets, egui::Button::new("Export all assets…"))
+                        .on_hover_text("Export all images, sounds, and shaders to a folder")
+                        .clicked()
+                    {
+                        cx.commands.push(Command::Export(Export::AllAssets));
+                    }
                     let button = egui::Button::new("Save as project");
                     let shortcut = crate::command::SAVE_PROJECT.shortcut_text(ui.ctx());
                     if ui.add_enabled(!cx.building, button).on_hover_text(shortcut).clicked() {
@@ -44,40 +54,35 @@ fn tiles(ui: &mut Ui, cx: &mut Cx<'_>) {
     let project = cx.project;
     let events: usize = project.frames().iter().map(|f| f.events.events.len()).sum();
     let globals = project.global_values().len() + project.global_strings().len();
+    let animations = project
+        .objects()
+        .iter()
+        .filter(|o| {
+            matches!(
+                &o.visual,
+                Some(fission_core::ast::ObjectVisual::Active { animations }) if !animations.is_empty()
+            )
+        })
+        .count();
     let tiles = [
-        (Section::Frames, project.frames().len(), "Frames".to_owned()),
-        (Section::Frames, events, "Events".to_owned()),
-        (
-            Section::Objects,
-            project.objects().len(),
-            "Objects".to_owned(),
-        ),
-        (Section::Globals, globals, "Global values".to_owned()),
+        (Section::Frames, project.frames().len(), "Frames"),
+        (Section::Frames, events, "Events"),
+        (Section::Objects, project.objects().len(), "Objects"),
+        (Section::Globals, globals, "Global values"),
         (
             Section::Extensions,
             project.extensions().len(),
-            "Extensions".to_owned(),
+            "Extensions",
         ),
-        (
-            Section::Images,
-            project.image_entries().len(),
-            "Images".to_owned(),
-        ),
-        (
-            Section::Sounds,
-            project.sound_entries().len(),
-            "Sounds".to_owned(),
-        ),
-        (
-            Section::Shaders,
-            project.shaders().len(),
-            "Shaders".to_owned(),
-        ),
+        (Section::Images, project.image_entries().len(), "Images"),
+        (Section::Animations, animations, "Animations"),
+        (Section::Sounds, project.sound_entries().len(), "Sounds"),
+        (Section::Shaders, project.shaders().len(), "Shaders"),
     ];
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(space::MD);
         for (section, value, label) in tiles {
-            if tile(ui, cx, section, value, &label) {
+            if tile(ui, cx, section, value, label) {
                 cx.commands.push(Command::Section(section));
             }
         }

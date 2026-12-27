@@ -8,6 +8,7 @@ use eframe::egui::{self, Rect, RichText, Sense, Ui, WidgetInfo, pos2};
 use fission_core::ast::{ObjectInfo, ObjectVisual, ScalarValue};
 use fission_core::format::ink_effect_name;
 
+use crate::command::{self, Command, Export, ViewCommand};
 use crate::cx::{Cx, object_icon};
 use crate::icons::Icon;
 use crate::look::Look;
@@ -52,7 +53,24 @@ impl Objects {
             cx,
             &object.name,
             |ui, cx| widgets::badge(ui, &object.type_name, cx.colors),
-            |_, _| {},
+            |ui, cx| match &object.visual {
+                Some(ObjectVisual::Active { animations }) if !animations.is_empty() => {
+                    self.sprites.export_menu(ui, cx, object.handle, animations);
+                }
+                Some(visual) => {
+                    if let Some(index) = visual
+                        .first_image()
+                        .and_then(|h| cx.project.image_index(u32::from(h)))
+                    {
+                        let tip = command::EXPORT.tooltip(ui.ctx());
+                        let clicked = ui.button("Export PNG").on_hover_text(tip).clicked();
+                        if clicked || cx.input.take(ViewCommand::Export) {
+                            cx.commands.push(Command::Export(Export::Image(index)));
+                        }
+                    }
+                }
+                None => {}
+            },
         );
         super::inspector(ui, cx, |ui, cx| {
             egui::ScrollArea::vertical()
@@ -93,7 +111,13 @@ impl Objects {
             colors,
             |i| {
                 let object = shown[i];
-                Row::new(&object.name, &object.type_name)
+                let subtitle = match &object.visual {
+                    Some(ObjectVisual::Active { animations }) if !animations.is_empty() => {
+                        format!("{} · {} anims", object.type_name, animations.len())
+                    }
+                    _ => object.type_name.clone(),
+                };
+                Row::new(&object.name, subtitle)
                     .icon(object_icon(object))
                     .dimmed(cx.usage.instances_of(object.handle).is_empty())
             },

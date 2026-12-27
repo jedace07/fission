@@ -10,7 +10,7 @@ use eframe::egui::{
 use fission_core::ast::{Animation, AnimationDirection};
 use fission_core::format::animation_name;
 
-use crate::command::{self, ViewCommand};
+use crate::command::{self, Command, Export, ViewCommand};
 use crate::cx::Cx;
 use crate::icons::{self, Icon};
 use crate::style::{margin, radius, size, space, text};
@@ -116,6 +116,103 @@ impl SpriteViewer {
     fn restart(&mut self) {
         self.playhead = Playhead::new(true);
         self.view.fit();
+    }
+
+    /// Switches the viewer to a different sequence on `object` and restarts playback.
+    pub fn select_sequence(&mut self, object: u16, sequence: usize) {
+        if self.object != Some(object) || self.sequence != sequence {
+            self.object = Some(object);
+            self.sequence = sequence;
+            self.direction = 0;
+            self.restart();
+        }
+    }
+
+    /// Returns `(sequence_index, direction_index, current_image_bank_index)` for the open object.
+    pub fn selection(
+        &self,
+        project: &fission_core::Project,
+        object: u16,
+        animations: &[Animation],
+    ) -> Option<(usize, usize, Option<usize>)> {
+        let (seq_idx, dir_idx) = if self.object == Some(object) {
+            (self.sequence, self.direction)
+        } else {
+            (0, 0)
+        };
+        let sequence = animations.get(seq_idx)?;
+        let direction = sequence.directions.get(dir_idx)?;
+        let frame_idx = if self.object == Some(object) {
+            self.playhead
+                .frame
+                .min(direction.frames.len().saturating_sub(1))
+        } else {
+            0
+        };
+        let image = direction
+            .frames
+            .get(frame_idx)
+            .and_then(|&h| project.image_index(u32::from(h)));
+        Some((seq_idx, dir_idx, image))
+    }
+
+    /// Renders an `"Export"` dropdown button for the currently selected animation, plus `Ctrl+S`
+    /// shortcut for animated GIF export.
+    pub fn export_menu(&self, ui: &mut Ui, cx: &mut Cx<'_>, object: u16, animations: &[Animation]) {
+        let Some((sequence, direction, current_image)) =
+            self.selection(cx.project, object, animations)
+        else {
+            return;
+        };
+        if cx.input.take(ViewCommand::Export) {
+            cx.commands.push(Command::Export(Export::AnimationGif {
+                object,
+                sequence,
+                direction,
+            }));
+        }
+        ui.menu_button("Export ▾", |ui| {
+            let gif_tip = command::EXPORT.shortcut_text(ui.ctx());
+            if ui.button("Export as GIF…").on_hover_text(gif_tip).clicked() {
+                cx.commands.push(Command::Export(Export::AnimationGif {
+                    object,
+                    sequence,
+                    direction,
+                }));
+                ui.close();
+            }
+            if ui.button("Export sprite sheet (PNG)…").clicked() {
+                cx.commands.push(Command::Export(Export::AnimationSheet {
+                    object,
+                    sequence,
+                    direction,
+                }));
+                ui.close();
+            }
+            if ui.button("Export frames (PNGs)…").clicked() {
+                cx.commands.push(Command::Export(Export::AnimationFrames {
+                    object,
+                    sequence,
+                    direction,
+                }));
+                ui.close();
+            }
+            if let Some(image) = current_image
+                && ui.button("Export current frame (PNG)…").clicked()
+            {
+                cx.commands.push(Command::Export(Export::Image(image)));
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button("Export all animations of object (GIFs)…")
+                .clicked()
+            {
+                cx.commands
+                    .push(Command::Export(Export::ObjectAnimations { object }));
+                ui.close();
+            }
+        });
     }
 
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, object: u16, animations: &[Animation]) {

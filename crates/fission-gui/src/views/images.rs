@@ -5,6 +5,7 @@
 //! The image bank as a grid of thumbnails with a zoomable view of the selected image.
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Ui, Vec2, WidgetInfo, vec2};
+use fission_core::ast::ObjectVisual;
 
 use crate::command::{self, Command, Export, ViewCommand};
 use crate::cx::Cx;
@@ -34,8 +35,21 @@ impl Images {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let count = cx.project.image_entries().len();
         super::list_panel(ui, cx, |ui, cx| {
-            let title = format!("Images ({})", widgets::count(count));
-            widgets::caption(ui, &title, cx.colors);
+            ui.horizontal(|ui| {
+                let title = format!("Images ({})", widgets::count(count));
+                widgets::caption(ui, &title, cx.colors);
+                if count > 0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("Export all…")
+                            .on_hover_text("Export every image as PNG to a folder")
+                            .clicked()
+                        {
+                            cx.commands.push(Command::Export(Export::AllImages));
+                        }
+                    });
+                }
+            });
             grid(ui, cx, count);
         });
         let Some(index) = cx.place.image.filter(|i| *i < count) else {
@@ -60,7 +74,9 @@ impl Images {
             &format!("Image {handle}"),
             |_, _| {},
             |ui, cx| {
-                if super::requested(ui, cx, Icon::Save, &command::EXPORT, ViewCommand::Export) {
+                let shortcut = command::EXPORT.tooltip(ui.ctx());
+                let clicked = ui.button("Export PNG").on_hover_text(shortcut).clicked();
+                if clicked || cx.input.take(ViewCommand::Export) {
                     cx.commands.push(Command::Export(Export::Image(index)));
                 }
             },
@@ -172,10 +188,20 @@ fn details(ui: &mut Ui, cx: &mut Cx<'_>, index: usize) {
             let Some(object) = cx.project.object_by_handle(*handle) else {
                 continue;
             };
-            let link = egui::Link::new(RichText::new(&object.name).size(text::LABEL));
-            if ui.add(link).clicked() {
-                cx.commands.push(Command::Go(cx.place.with_object(*handle)));
-            }
+            let animated = matches!(
+                &object.visual,
+                Some(ObjectVisual::Active { animations }) if !animations.is_empty()
+            );
+            ui.horizontal(|ui| {
+                let link = egui::Link::new(RichText::new(&object.name).size(text::LABEL));
+                if ui.add(link).clicked() {
+                    cx.commands.push(Command::Go(cx.place.with_object(*handle)));
+                }
+                if animated && ui.small_button("Animation").clicked() {
+                    cx.commands
+                        .push(Command::Go(cx.place.with_animation(*handle)));
+                }
+            });
         }
         if users.len() > MAX_USERS {
             let rest = format!("and {} more", users.len() - MAX_USERS);

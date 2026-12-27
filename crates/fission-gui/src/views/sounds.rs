@@ -9,7 +9,7 @@ use fission_core::assets::SoundEntry;
 
 use crate::command::{self, Command, Export, ViewCommand};
 use crate::cx::Cx;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::place::QueryKind;
 use crate::widgets::{self, Row};
 
@@ -30,6 +30,13 @@ impl Sounds {
             ui.set_max_width(980.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("Export all…")
+                        .on_hover_text("Export every sound effect to a folder")
+                        .clicked()
+                    {
+                        cx.commands.push(Command::Export(Export::AllSounds));
+                    }
                     ui.add_enabled_ui(cx.place.sound.is_some(), |ui| {
                         actions(ui, cx, project.sound_entries());
                     });
@@ -98,9 +105,11 @@ fn list(ui: &mut Ui, cx: &mut Cx<'_>, shown: &[&SoundEntry]) {
 
 /// Buttons for the selected sound, from right to left.
 fn actions(ui: &mut Ui, cx: &mut Cx<'_>, entries: &[SoundEntry]) {
-    let export = super::requested(ui, cx, Icon::Save, &command::EXPORT, ViewCommand::Export);
-    let references = icons::button(ui, Icon::References, "Find references", false).clicked();
-    let play = icons::button(ui, Icon::Play, "Play from the start", false).clicked();
+    let tip = command::EXPORT.tooltip(ui.ctx());
+    let export =
+        ui.button("Export").on_hover_text(tip).clicked() || cx.input.take(ViewCommand::Export);
+    let references = ui.button("References").clicked();
+    let play = ui.button("Play").clicked();
     let Some(entry) = cx.place.sound.and_then(|i| entries.get(i)) else {
         return;
     };

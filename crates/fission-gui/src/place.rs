@@ -17,6 +17,7 @@ pub enum Section {
     Globals,
     Extensions,
     Images,
+    Animations,
     Sounds,
     Shaders,
     References,
@@ -24,20 +25,21 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Overview,
         Self::Frames,
         Self::Objects,
         Self::Globals,
         Self::Extensions,
         Self::Images,
+        Self::Animations,
         Self::Sounds,
         Self::Shaders,
         Self::References,
         Self::Chunks,
     ];
 
-    /// Pressed with Ctrl to open the section at the same position in [`ALL`](Self::ALL).
+    /// Pressed with Ctrl to open the first ten sections in [`ALL`](Self::ALL).
     pub const KEYS: [Key; 10] = [
         Key::Num1,
         Key::Num2,
@@ -59,6 +61,7 @@ impl Section {
             Self::Globals => "Globals",
             Self::Extensions => "Extensions",
             Self::Images => "Images",
+            Self::Animations => "Animations",
             Self::Sounds => "Sounds",
             Self::Shaders => "Shaders",
             Self::References => "References",
@@ -74,6 +77,7 @@ impl Section {
             Self::Globals => Icon::Variable,
             Self::Extensions => Icon::Extension,
             Self::Images => Icon::Image,
+            Self::Animations => Icon::Play,
             Self::Sounds => Icon::Sound,
             Self::Shaders => Icon::Shader,
             Self::References => Icon::References,
@@ -124,6 +128,8 @@ pub struct Place {
     pub instance: Option<usize>,
     /// Object handle.
     pub object: Option<u16>,
+    /// Active object handle selected in the Animations section.
+    pub animation_object: Option<u16>,
     /// Position in the image bank.
     pub image: Option<usize>,
     /// Position in the sound bank.
@@ -161,6 +167,14 @@ impl Place {
         Self {
             section: Section::Objects,
             object: Some(handle),
+            ..self.clone()
+        }
+    }
+
+    pub fn with_animation(&self, handle: u16) -> Self {
+        Self {
+            section: Section::Animations,
+            animation_object: Some(handle),
             ..self.clone()
         }
     }

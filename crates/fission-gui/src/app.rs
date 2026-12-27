@@ -235,6 +235,9 @@ impl App {
                 Outcome::Saved(path) => {
                     self.notices.info(format!("Saved {}", jobs::name(&path)));
                 }
+                Outcome::Exported(message) => {
+                    self.notices.info(message);
+                }
                 Outcome::OpenFailed { id, path, error } => {
                     if self
                         .opening
@@ -597,6 +600,16 @@ fn count_of(project: &Project, section: Section) -> Option<usize> {
         Section::Globals => project.global_values().len() + project.global_strings().len(),
         Section::Extensions => project.extensions().len(),
         Section::Images => project.image_entries().len(),
+        Section::Animations => project
+            .objects()
+            .iter()
+            .filter(|o| {
+                matches!(
+                    &o.visual,
+                    Some(fission_core::ast::ObjectVisual::Active { animations }) if !animations.is_empty()
+                )
+            })
+            .count(),
         Section::Sounds => project.sound_entries().len(),
         Section::Shaders => project.shaders().len(),
         Section::Chunks => project.package().chunks().len(),

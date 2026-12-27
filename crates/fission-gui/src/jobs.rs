@@ -12,8 +12,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fission_core::Project;
-use fission_core::export::{sanitize_file_stem, write_file_atomic};
-use fission_core::format::format_frame_events;
+use fission_core::assets::DecodedImage;
+use fission_core::ast::{Animation, AnimationDirection, ObjectVisual};
+use fission_core::export::{
+    encode_animation_gif, encode_sprite_sheet_png, sanitize_file_stem, sound_export_name,
+    write_file_atomic,
+};
+use fission_core::format::{animation_name, format_frame_events};
 use fission_mfa::view::ProjectView;
 
 use crate::command::Export;
@@ -41,6 +46,7 @@ pub enum Outcome {
     },
     Built(Result<Option<(PathBuf, Vec<String>)>, String>),
     Saved(PathBuf),
+    Exported(String),
     Failed(String),
 }
 
@@ -155,6 +161,13 @@ impl Jobs {
     pub fn export(&self, project: &Arc<Project>, export: Export) {
         let project = Arc::clone(project);
         self.run(move || {
+            if let Some(title) = folder_export_title(export) {
+                let folder = rfd::FileDialog::new().set_title(title).pick_folder()?;
+                return Some(match export_to_folder(&project, export, &folder) {
+                    Ok(summary) => Outcome::Exported(summary),
+                    Err(error) => Outcome::Failed(format!("Couldn't export: {error}")),
+                });
+            }
             let prepared = match prepare(&project, export) {
                 Ok(prepared) => prepared,
                 Err(error) => return Some(Outcome::Failed(format!("Couldn't export: {error}"))),
@@ -234,9 +247,245 @@ impl PreparedExport {
                     let data = project.package().read_chunk(chunk).map_err(text)?;
                     Ok(data.into_owned())
                 }
+                Export::AnimationGif {
+                    object,
+                    sequence,
+                    direction,
+                } => {
+                    let (_, _, dir, frames) =
+                        decode_animation_frames(project, object, sequence, direction)?;
+                    let rate = project
+                        .app_header()
+                        .map_or(60.0, |h| h.frame_rate.max(1) as f32);
+                    encode_animation_gif(&frames, dir.max_speed, dir.repeat, rate).map_err(text)
+                }
+                Export::AnimationSheet {
+                    object,
+                    sequence,
+                    direction,
+                } => {
+                    let (_, _, _, frames) =
+                        decode_animation_frames(project, object, sequence, direction)?;
+                    encode_sprite_sheet_png(&frames).map_err(text)
+                }
+                Export::AnimationFrames { .. }
+                | Export::ObjectAnimations { .. }
+                | Export::AllImages
+                | Export::AllSounds
+                | Export::AllAssets => Err("expected a folder export".into()),
             },
         }
     }
+}
+
+const fn folder_export_title(export: Export) -> Option<&'static str> {
+    match export {
+        Export::AnimationFrames { .. } => Some("Choose folder for animation frames"),
+        Export::ObjectAnimations { .. } => Some("Choose folder for object animations"),
+        Export::AllImages => Some("Choose folder to export all images"),
+        Export::AllSounds => Some("Choose folder to export all sounds"),
+        Export::AllAssets => Some("Choose folder to export all assets"),
+        _ => None,
+    }
+}
+
+fn animation_stem(object_name: &str, sequence: &Animation, dir: &AnimationDirection) -> String {
+    let obj = sanitize_file_stem(object_name);
+    let seq = sanitize_file_stem(&animation_name(sequence.index));
+    format!("{obj}_{seq}_dir{:02}", dir.direction)
+}
+
+fn find_animation(
+    project: &Project,
+    object: u16,
+    sequence: usize,
+    direction: usize,
+) -> Result<(&str, &Animation, &AnimationDirection), String> {
+    let obj = project
+        .object_by_handle(object)
+        .ok_or("the object doesn't exist")?;
+    let Some(ObjectVisual::Active { animations }) = &obj.visual else {
+        return Err("this object has no animations".into());
+    };
+    let seq = animations
+        .get(sequence)
+        .ok_or("the animation sequence doesn't exist")?;
+    let dir = seq
+        .directions
+        .get(direction)
+        .ok_or("the animation direction doesn't exist")?;
+    Ok((obj.name.as_str(), seq, dir))
+}
+
+fn decode_animation_frames(
+    project: &Project,
+    object: u16,
+    sequence: usize,
+    direction: usize,
+) -> Result<(&str, &Animation, &AnimationDirection, Vec<DecodedImage>), String> {
+    let (obj_name, seq, dir) = find_animation(project, object, sequence, direction)?;
+    let mut frames = Vec::with_capacity(dir.frames.len());
+    for &handle in &dir.frames {
+        if let Ok(image) = project.decode_image_by_handle(u32::from(handle))
+            && image.width > 0
+            && image.height > 0
+        {
+            frames.push(image);
+        }
+    }
+    if frames.is_empty() {
+        return Err("the animation has no decodable frames".into());
+    }
+    Ok((obj_name, seq, dir, frames))
+}
+
+fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<String, String> {
+    let text = |e: fission_core::error::FissionError| e.to_string();
+    let protected = project.protected_paths();
+    match export {
+        Export::AnimationFrames {
+            object,
+            sequence,
+            direction,
+        } => {
+            let (obj_name, seq, dir, frames) =
+                decode_animation_frames(project, object, sequence, direction)?;
+            let stem = animation_stem(obj_name, seq, dir);
+            let target = folder.join(&stem);
+            for (i, frame) in frames.iter().enumerate() {
+                let png = frame.to_png_bytes().map_err(text)?;
+                let path = target.join(format!("{i:03}.png"));
+                write_file_atomic(&path, &png, &protected, true).map_err(text)?;
+            }
+            Ok(format!("Exported {} frames to {}", frames.len(), stem))
+        }
+        Export::ObjectAnimations { object } => {
+            let obj = project
+                .object_by_handle(object)
+                .ok_or("the object doesn't exist")?;
+            let Some(ObjectVisual::Active { animations }) = &obj.visual else {
+                return Err("this object has no animations".into());
+            };
+            let rate = project
+                .app_header()
+                .map_or(60.0, |h| h.frame_rate.max(1) as f32);
+            let mut exported = 0usize;
+            for seq in animations {
+                for dir in &seq.directions {
+                    let frames: Vec<DecodedImage> = dir
+                        .frames
+                        .iter()
+                        .filter_map(|&h| project.decode_image_by_handle(u32::from(h)).ok())
+                        .filter(|img| img.width > 0 && img.height > 0)
+                        .collect();
+                    if frames.is_empty() {
+                        continue;
+                    }
+                    let gif = encode_animation_gif(&frames, dir.max_speed, dir.repeat, rate)
+                        .map_err(text)?;
+                    let file = format!("{}.gif", animation_stem(&obj.name, seq, dir));
+                    write_file_atomic(&folder.join(file), &gif, &protected, true).map_err(text)?;
+                    exported += 1;
+                }
+            }
+            Ok(format!(
+                "Exported {exported} animations to {}",
+                name(folder)
+            ))
+        }
+        Export::AllImages => {
+            let exported = export_all_images(project, folder)?;
+            Ok(format!("Exported {exported} images to {}", name(folder)))
+        }
+        Export::AllSounds => {
+            let exported = export_all_sounds(project, folder)?;
+            Ok(format!("Exported {exported} sounds to {}", name(folder)))
+        }
+        Export::AllAssets => {
+            let images = if project.image_entries().is_empty() {
+                0
+            } else {
+                export_all_images(project, &folder.join("images"))?
+            };
+            let sounds = if project.sound_entries().is_empty() {
+                0
+            } else {
+                export_all_sounds(project, &folder.join("sounds"))?
+            };
+            let shaders = if project.shaders().is_empty() {
+                0
+            } else {
+                export_all_shaders(project, &folder.join("shaders"))?
+            };
+            Ok(format!(
+                "Exported {images} images, {sounds} sounds, {shaders} shaders to {}",
+                name(folder)
+            ))
+        }
+        _ => Err("expected a folder export".into()),
+    }
+}
+
+fn export_all_images(project: &Project, folder: &Path) -> Result<usize, String> {
+    let protected = project.protected_paths();
+    let mut exported = 0usize;
+    for entry in project.image_entries() {
+        if let Ok(image) = project.decode_image_by_index(entry.index)
+            && let Ok(png) = image.to_png_bytes()
+        {
+            let path = folder.join(format!("{:05}.png", image.handle));
+            write_file_atomic(&path, &png, &protected, true).map_err(|e| e.to_string())?;
+            exported += 1;
+        }
+    }
+    Ok(exported)
+}
+
+fn export_all_sounds(project: &Project, folder: &Path) -> Result<usize, String> {
+    let protected = project.protected_paths();
+    let mut exported = 0usize;
+    for entry in project.sound_entries() {
+        if let Ok(sound) = project.decode_sound_by_index(entry.index) {
+            let file = sound_export_name(sound.handle, &sound.name, sound.extension);
+            write_file_atomic(&folder.join(file), &sound.data, &protected, true)
+                .map_err(|e| e.to_string())?;
+            exported += 1;
+        }
+    }
+    Ok(exported)
+}
+
+fn export_all_shaders(project: &Project, folder: &Path) -> Result<usize, String> {
+    let protected = project.protected_paths();
+    let mut exported = 0usize;
+    for shader in project.shaders() {
+        let stem = shader.export_stem();
+        let mut wrote = false;
+        if let Some(source) = &shader.source {
+            write_file_atomic(
+                &folder.join(format!("{stem}.fx")),
+                source.as_bytes(),
+                &protected,
+                true,
+            )
+            .map_err(|e| e.to_string())?;
+            wrote = true;
+        }
+        for (variant, code) in shader.bytecode.iter().enumerate() {
+            write_file_atomic(
+                &folder.join(format!("{stem}.{variant}.dxbc")),
+                code,
+                &protected,
+                true,
+            )
+            .map_err(|e| e.to_string())?;
+            wrote = true;
+        }
+        if wrote {
+            exported += 1;
+        }
+    }
+    Ok(exported)
 }
 
 /// Validates the target index and computes the suggested filename before opening the save dialog.
@@ -303,6 +552,33 @@ fn prepare(project: &Project, export: Export) -> Result<PreparedExport, String> 
                 export,
             })
         }
+        Export::AnimationGif {
+            object,
+            sequence,
+            direction,
+        } => {
+            let (obj_name, seq, dir) = find_animation(project, object, sequence, direction)?;
+            Ok(PreparedExport::Deferred {
+                file_name: format!("{}.gif", animation_stem(obj_name, seq, dir)),
+                export,
+            })
+        }
+        Export::AnimationSheet {
+            object,
+            sequence,
+            direction,
+        } => {
+            let (obj_name, seq, dir) = find_animation(project, object, sequence, direction)?;
+            Ok(PreparedExport::Deferred {
+                file_name: format!("{}_sheet.png", animation_stem(obj_name, seq, dir)),
+                export,
+            })
+        }
+        Export::AnimationFrames { .. }
+        | Export::ObjectAnimations { .. }
+        | Export::AllImages
+        | Export::AllSounds
+        | Export::AllAssets => Err("expected a folder export".into()),
     }
 }
 

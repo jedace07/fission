@@ -28,7 +28,7 @@ eframe = { version = "0.38", features = ["persistence"] }
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
 encoding_rs = "0.8"
 flate2 = "1.1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 lz4_flex = "1.0"
 memmap2 = "0.9"
 pelite = "0.10"
