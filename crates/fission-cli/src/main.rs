@@ -539,7 +539,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         })
                         .collect();
-                    let stem = format!("{:03}_{stem}", sh.index);
+                    // Replacement names are unique and match the project references.
+                    let stem = if sh.alias.is_some() {
+                        stem
+                    } else {
+                        format!("{:03}_{stem}", sh.index)
+                    };
                     if let Some(source) = &sh.source {
                         fs::write(dir.join(format!("{stem}.fx")), source)?;
                     }

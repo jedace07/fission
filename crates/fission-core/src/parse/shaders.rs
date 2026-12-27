@@ -1,4 +1,9 @@
-use crate::ast::{DxbcInfo, ShaderEntry, ShaderParam};
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use sha2::{Digest, Sha256};
+
+use crate::ast::{DxbcInfo, ShaderAlias, ShaderEntry, ShaderParam};
 use crate::error::Result;
 use crate::reader::ByteReader;
 
@@ -16,10 +21,19 @@ const USES_BACKGROUND: u32 = 0x01;
 pub fn parse_shader_banks(primary: Option<&[u8]>, dx9: Option<&[u8]>) -> Result<Vec<ShaderEntry>> {
     let mut shaders = primary.map_or_else(|| Ok(Vec::new()), parse_shader_bank)?;
     let fallback = dx9.map_or_else(|| Ok(Vec::new()), parse_shader_bank)?;
-    if shaders.is_empty() {
-        return Ok(fallback);
-    }
-    for (shader, other) in shaders.iter_mut().zip(fallback) {
+    for other in fallback {
+        let Some(shader) = shaders.get_mut(other.index) else {
+            shaders.push(other);
+            continue;
+        };
+        if shader.name.is_empty()
+            && shader.source.is_none()
+            && shader.bytecode.is_empty()
+            && shader.parameters.is_empty()
+        {
+            *shader = other;
+            continue;
+        }
         if shader.name.is_empty() {
             shader.name = other.name;
         }
@@ -30,7 +44,57 @@ pub fn parse_shader_banks(primary: Option<&[u8]>, dx9: Option<&[u8]>) -> Result<
             shader.parameters = other.parameters;
         }
     }
+    assign_aliases(&mut shaders);
     Ok(shaders)
+}
+
+// Fingerprint one complete DXBC container followed by the UTF-8 HLSL source.
+// Matching only the compiled code can conflate distinct effects.
+const SHADER_NAMES: &str = include_str!("../../data/shader-names.txt");
+
+fn matched_name(shader: &ShaderEntry, catalog: &'static str) -> Option<&'static str> {
+    let [code] = shader.bytecode.as_slice() else {
+        return None;
+    };
+    let source = shader.source.as_deref()?;
+    let digest = Sha256::new()
+        .chain_update(code)
+        .chain_update(source)
+        .finalize();
+    let mut key = String::with_capacity(64);
+    for byte in digest {
+        write!(key, "{byte:02x}").unwrap();
+    }
+    catalog.lines().find_map(|line| {
+        let (id, name) = line.split_once(' ')?;
+        (id == key).then_some(name)
+    })
+}
+
+fn assign_aliases(shaders: &mut [ShaderEntry]) {
+    let mut used: HashSet<_> = shaders
+        .iter()
+        .filter(|s| !s.name.is_empty())
+        .map(|s| s.name.to_lowercase())
+        .collect();
+    for shader in shaders {
+        if !shader.name.is_empty() || (shader.bytecode.is_empty() && shader.source.is_none()) {
+            continue;
+        }
+        let alias = if let Some(name) = matched_name(shader, SHADER_NAMES)
+            && used.insert(name.to_lowercase())
+        {
+            ShaderAlias::Matched(name)
+        } else {
+            let index = shader.index;
+            let mut stem = format!("{index:03}_Shader_{index}");
+            while !used.insert(format!("{stem}.fx").to_lowercase()) {
+                stem.push('_');
+            }
+            ShaderAlias::Generated(format!("{stem}.fx"))
+        };
+        shader.alias = Some(alias);
+    }
 }
 
 /// Parses one bank: `count: u32`, `count` entry offsets, then entries addressed from their own start.
@@ -50,11 +114,15 @@ fn parse_shader_bank(data: &[u8]) -> Result<Vec<ShaderEntry>> {
 
     let mut shaders = Vec::with_capacity(count);
     for (index, &start) in offsets.iter().enumerate() {
-        // Entries are stored in order, so the next offset bounds this one.
-        let end = offsets
-            .get(index + 1)
+        // A missing slot has offset zero. Keep its index for the other bank.
+        if start < r.position() {
+            shaders.push(empty_entry(index));
+            continue;
+        }
+        let end = offsets[index + 1..]
+            .iter()
             .copied()
-            .filter(|&next| next > start)
+            .find(|&next| next > start)
             .unwrap_or(data.len());
         let entry = data.get(start..end.min(data.len())).unwrap_or_default();
         shaders.push(parse_entry(index, entry).unwrap_or_else(|_| empty_entry(index)));
@@ -66,6 +134,7 @@ fn empty_entry(index: usize) -> ShaderEntry {
     ShaderEntry {
         index,
         name: String::new(),
+        alias: None,
         source: None,
         bytecode: Vec::new(),
         reflection: None,
@@ -290,6 +359,80 @@ mod tests {
             .map(|p| (p.param_type, p.name.as_str()))
             .collect();
         assert_eq!(names, [(1, "zoom"), (0, "dir")]);
+    }
+
+    #[test]
+    fn a_missing_slot_does_not_extend_the_previous_shader() {
+        let primary = &mut bank(&[entry("", &dxbc(), &[]), vec![], entry("", &dxbc(), &[])]);
+        primary[8..12].fill(0);
+        let source = bank(&[
+            entry("First.fx", b"first", &[]),
+            entry("Second.fx", b"second", &[]),
+            entry("Third.fx", b"third", &[]),
+            entry("Last.fx", b"last", &[]),
+        ]);
+        let shaders = parse_shader_banks(Some(primary), Some(&source)).unwrap();
+        assert_eq!(shaders.len(), 4);
+        assert_eq!(shaders[0].bytecode, [dxbc()]);
+        assert_eq!(shaders[1].bytecode, Vec::<Vec<u8>>::new());
+        assert_eq!(shaders[1].source.as_deref(), Some("second"));
+        assert!(shaders[1].uses_background);
+        assert_eq!(shaders[2].bytecode, [dxbc()]);
+        assert_eq!(shaders[3].file_name(), Some("Last.fx"));
+    }
+
+    #[test]
+    fn stripped_names_do_not_collide_with_existing_names_or_fill_empty_slots() {
+        let source = bank(&[
+            entry("", b"first", &[]),
+            entry("000_shader_0.fx", b"second", &[]),
+            entry("", b"", &[]),
+            entry("", b"first", &[]),
+        ]);
+        let shaders = parse_shader_banks(None, Some(&source)).unwrap();
+        assert_eq!(shaders[0].name, "");
+        assert_eq!(shaders[0].file_name(), Some("000_Shader_0_.fx"));
+        assert_eq!(shaders[1].file_name(), Some("000_shader_0.fx"));
+        assert!(shaders[1].alias.is_none());
+        assert_eq!(shaders[2].file_name(), None);
+        assert_eq!(shaders[3].file_name(), Some("003_Shader_3.fx"));
+    }
+
+    #[test]
+    fn inferring_a_name_requires_both_source_and_bytecode() {
+        // SHA-256 of "compiledsource".
+        const CATALOG: &str =
+            "72fb9670d82fa865266a1a57cb6e4dfb9cbca2a98262605e5c9f19f9dfd8e897 Test.fx";
+        let mut shader = empty_entry(0);
+        shader.bytecode.push(b"compiled".to_vec());
+        assert_eq!(matched_name(&shader, CATALOG), None);
+        shader.source = Some("source".into());
+        assert_eq!(matched_name(&shader, CATALOG), Some("Test.fx"));
+        shader.source = Some("changed".into());
+        assert_eq!(matched_name(&shader, CATALOG), None);
+        shader.source = Some("source".into());
+        shader.bytecode[0].push(1);
+        assert_eq!(matched_name(&shader, CATALOG), None);
+    }
+
+    #[test]
+    fn shader_catalog_has_unique_fingerprints_and_plain_filenames() {
+        let mut ids = HashSet::new();
+        for line in SHADER_NAMES.lines() {
+            let (id, name) = line.split_once(' ').unwrap();
+            assert_eq!(id.len(), 64);
+            assert!(
+                id.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            );
+            assert!(ids.insert(id));
+            let stem = name.strip_suffix(".fx").unwrap();
+            assert_ne!(stem, "");
+            assert!(
+                stem.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            );
+        }
     }
 
     #[test]

@@ -188,14 +188,16 @@ Projects refer to extensions but don't contain them, so `fission mfa events` tak
 
 The desktop overview offers **Save as project** (Ctrl+Shift+S). Both interfaces refuse to replace the source game or its separate data file. They write to a temporary file before replacing the destination. Without `--force`, the command line also refuses to replace files that appear during the build.
 
-`fission mfa build` goes the other way and turns a game into a project. It undoes everything that the compiler does to [events](02-events-and-assets.md#constant-operands-stored-inline-build--296), so that they only use the actions and conditions of the editor. What the game does not have is left empty or gets a default, and the command lists it.
+`fission mfa build` turns a game into a project. It expands [compact events](02-events-and-assets.md#constant-operands-stored-inline-build--296) into the actions and conditions of the editor. Missing data gets a default or stays empty. The command lists the gaps.
 
-This was checked as follows, on ten pairs and on 39 games:
+When a build strips a [shader filename](02-events-and-assets.md#4-shader-banks-0x2243-0x225a), events, objects, layers and frames use the same inferred or generated name. The project keeps the parameter values. The editor still needs the matching effect files and their definitions. `fission dump --shaders` saves available source under the replacement names. If only bytecode survives, there is no source file to export.
 
-- The rebuilt projects were compared with the originals field by field. What differs is what the table above lists, edits between the versions, and settings that only matter to the editor.
-- The events of the 39 rebuilt projects decompile to the same text as those of their games. The exceptions are effects whose shader has no name in the game, and names that were lost.
+### Checks
 
-Known gaps:
+- Ten rebuilt projects were compared with the originals field by field. What differs is what the table above lists, edits between the versions, and settings that only matter to the editor.
+- The normalized event text matched for 44 input files from 39 games. Both sides used the same extension definitions. The comparison accounts for stripped group and loop names and merged tests.
+
+### Known gaps
 
 - **Nobody has opened a rebuilt project in the editor yet.** The checks above only show that it is consistent with what is known about the format.
 - Option `0x38` of the application holds a value that starts with `ACHK` and depends on the serial number of the editor. Rebuilt projects don't have it.

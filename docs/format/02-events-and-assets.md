@@ -83,7 +83,7 @@ When every operand of a common test or assignment is a constant, the runtime for
 | Actions `(-1, 6)`, `(-1, 7)` (activate, deactivate group) | `group_id: u16` |
 | Object action `63`, action `(-3, 32)` (set effect) | `effect: u16`: `0x1000 \| shader index`, or an ink effect number |
 
-Object actions 2 and 3 (set X, set Y) can have two parameters. They then set both coordinates, their own one first.
+Object actions 2 and 3 (set X, set Y) can have two parameters. Action 2 then sets X before Y. Action 3 sets Y before X. The event sheet shows each assignment in that order, since the second expression can read the first result.
 
 Fission turns these back into ordinary parameters, so later stages see one representation. The double-precision Global Value conditions (`-34..=-39`) are decoded by analogy: no analyzed game uses them.
 
@@ -104,6 +104,7 @@ Comparison codes are `0 ==`, `1 !=`, `2 <=`, `3 <`, `4 >=`, `5 >`.
 | 26 | Frame *handle*, not index |
 | 37 | Comment line, only in [project files](03-project-files.md): a 92-byte `LOGFONTW`, then the number of its text as `u16` |
 | 38 | Group header: `flags: u16` (bit 0 = inactive at start), `id: u16`, optional name |
+| 64 | Effect name. A project stores a shader filename or a built-in name. The empty string, `Invert`, `Add`, `Mono`, and `Sub` correspond to inline effects 0, 2, 9, 10, and 11. |
 | 68 | Merged tests: `layout: u32` (one nibble per entry: bit 0 = present, bit 2 = `f64`), `flag_mask: u32`, `flag_states: u32`, then `index: u32`, `comparison: u32`, `value: [u8; 8]` per entry |
 
 ### Expressions
@@ -141,6 +142,10 @@ extension = "kcini.mfx"
 - **16-byte header:** `name_offset`, `data_offset`, `params_offset`, `uses_background`. The data is a NUL-terminated string.
 - **24-byte header:** the same fields plus `data_size` and `sampler_state_offset`. Bit 0 of the fourth field means the shader samples the background.
 - **Parameter block:** `count: u32`, `types_offset: u32`, `names_offset: u32`, then `u8` types and NUL-terminated names.
+
+An offset of zero leaves a slot empty. The next occupied slot bounds the preceding entry. The two banks use the same indices, so a missing slot in one can still have data in the other.
+
+Some builds strip shader filenames from both banks. Fission checks the SHA-256 of a single complete DXBC container followed by the UTF-8 bytes of the HLSL source, without the terminating NUL. The [name list](../../crates/fission-core/data/shader-names.txt) records fingerprints found with a filename in another build. Identical code can have different filenames, so these names are marked as inferred. A slot with code and no unique match gets a replacement such as `003_Shader_3.fx`. The original name field stays empty.
 
 ## 5. Asset Banks (`0x6666`, `0x6668`)
 

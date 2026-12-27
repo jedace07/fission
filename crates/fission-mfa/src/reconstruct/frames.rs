@@ -306,7 +306,7 @@ impl EffectHeader {
         let size = (self.parameters as usize).saturating_mul(4);
         let (parameters, _) = r.read_bytes(size)?.as_chunks::<4>();
         let shader = (self.shader >= 0).then_some((self.shader, parameters));
-        write_shader(project, shader, notes, out);
+        write_shader(project.shaders(), shader, notes, out);
         Ok(())
     }
 }
@@ -343,18 +343,10 @@ impl Lookup for FrameConverter<'_> {
     fn effect_name(&self, effect: u16) -> Option<String> {
         const SHADER: u16 = 0x1000;
         if effect & SHADER != 0 {
-            let shader = self.project.shaders().get(usize::from(effect & !SHADER))?;
-            return (!shader.name.is_empty()).then(|| shader.name.clone());
+            let shader = self.project.shaders().get(usize::from(effect & 0x0FFF))?;
+            return shader.file_name().map(str::to_owned);
         }
-        let name = match effect {
-            0 => "",
-            2 => "Invert",
-            9 => "Add",
-            10 => "Mono",
-            11 => "Sub",
-            _ => return None,
-        };
-        Some(name.to_owned())
+        fission_core::format::project_ink_effect(effect).map(str::to_owned)
     }
 }
 

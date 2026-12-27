@@ -11,6 +11,7 @@ The extension survey found 15 more action names from their arguments. Other acti
 These need someone with the Fusion editor, which the maintainer doesn't have.
 
 - Open a rebuilt project in the editor, look at its frames and events, run it, and save it. Start with a small game. If the editor rejects the file, look at the missing application option `0x38` first. It starts with `ACHK` and depends on the editor's serial number.
+- Check that effects with inferred or replacement filenames load with their saved parameter values. The build notes list the files to supply.
 - Find out how projects store the number formatting of counters, the remaining window flags, and the frame flags. Save projects that differ in one setting, build them, and compare both files.
 - Find where a sub-application keeps the name of its file. No game in the test set has a sub-application.
 - Compare a build 296 game with its project. The ten known pairs are older.

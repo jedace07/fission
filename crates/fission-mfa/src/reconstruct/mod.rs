@@ -18,6 +18,7 @@ use std::path::Path;
 
 use fission_core::Project;
 use fission_core::assets::DecodedImage;
+use fission_core::ast::ShaderAlias;
 use fission_core::chunks::chunk_id;
 use fission_core::error::{FissionError, Result};
 use fission_core::parse::objects::{RawObject, read_objects};
@@ -197,6 +198,33 @@ fn list_requirements(project: &Project, notes: &mut Notes) {
             .filter(|s| !s.name.is_empty())
             .map(|s| s.name.clone())
             .collect(),
+    );
+    let mut matched = Vec::new();
+    let mut generated = Vec::new();
+    let mut compiled_only = Vec::new();
+    for shader in project.shaders() {
+        match &shader.alias {
+            Some(ShaderAlias::Matched(name)) => matched.push((*name).to_owned()),
+            Some(ShaderAlias::Generated(name)) => {
+                if shader.source.is_none() {
+                    compiled_only.push(name.clone());
+                }
+                generated.push(name.clone());
+            }
+            None => {}
+        }
+    }
+    list(
+        "these shader names were inferred from identical code. Check them in the editor",
+        matched,
+    );
+    list(
+        "these shaders lost their names. Supply the effects and their editor definitions under these replacement names",
+        generated,
+    );
+    list(
+        "the game only contains compiled code for these shaders. There is no source to export",
+        compiled_only,
     );
 }
 

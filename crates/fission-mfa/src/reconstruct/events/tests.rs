@@ -23,7 +23,7 @@ impl Lookup for TestLookup {
     }
 
     fn effect_name(&self, effect: u16) -> Option<String> {
-        (effect == 9).then(|| "Add".to_owned())
+        fission_core::format::project_ink_effect(effect).map(str::to_owned)
     }
 }
 
@@ -193,6 +193,56 @@ fn setting_both_coordinates_becomes_two_actions() {
 
     assert_eq!(ids(&events[0]).1, [3, 2]);
     assert!(events[0].actions.iter().all(|a| a.parameters.len() == 1));
+}
+
+#[test]
+fn rebuilt_event_preserves_filters_coordinate_order_and_effects() {
+    use fission_core::format::event_lines;
+
+    let packed: Vec<_> = [1u32, 1, 0, 6, 5, 40, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let pick = ace(
+        (2, -34),
+        1,
+        1,
+        &Operands::Parameters(&[parameter(68, &packed)]),
+    );
+    let coord = |n| parameter(22, &literal(22, 0, Scalar::Int(n)).data);
+    let raw = event(
+        0,
+        &[pick],
+        &[
+            ace((2, 2), 1, 0, &Operands::Parameters(&[coord(1), coord(2)])),
+            ace((2, 3), 1, 0, &Operands::Parameters(&[coord(3), coord(4)])),
+            ace((2, 63), 1, 0, &Operands::Inline(&[9, 0])),
+            ace((-3, 32), 0, 0, &Operands::Inline(&[0, 0])),
+        ],
+    );
+    let mut original = FrameEvents::default();
+    parse_event_block(&raw, &context(296), &mut original);
+    let (converted, notes) = convert_sheet(&[raw]);
+    assert!(matches!(notes.as_slice(), [note] if note.contains("original order is unknown")));
+    let rebuilt = read_back(&converted);
+    let mut mfa = crate::Mfa::default();
+    mfa.frames.push(crate::FrameEntry::Frame(Box::default()));
+    let view = crate::view::ProjectView::new(&mfa, None).unwrap();
+    let names = view.names(&view.frames()[0]);
+    let lines = event_lines(&names, &original.events[0]);
+    assert_eq!(lines, event_lines(&names, &rebuilt[0]));
+    assert_eq!(lines.conditions.len(), 3);
+    assert!(lines.conditions[0].text.ends_with("Flag[0] is off"));
+    assert!(lines.conditions[1].text.ends_with("AltVal[6] > 40"));
+    assert!(lines.conditions[2].text.ends_with("Pick one at random"));
+    for (line, suffix) in lines
+        .actions
+        .iter()
+        .zip([".X = 1", ".Y = 2", ".Y = 3", ".X = 4", "add", "none"])
+    {
+        assert!(line.ends_with(suffix), "{line}");
+    }
+    assert_eq!(lines.actions.len(), 6);
 }
 
 #[test]

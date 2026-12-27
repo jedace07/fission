@@ -144,7 +144,7 @@ impl ObjectConverter<'_> {
             raw.ink_effect_param.write(&mut data);
             let shader = raw.shader.as_ref();
             write_shader(
-                self.project,
+                self.project.shaders(),
                 shader.map(|s| (s.index, s.parameters.as_slice())),
                 self.notes,
                 &mut data,
@@ -170,28 +170,27 @@ impl ObjectConverter<'_> {
 /// Writes the list of shaders of an object, layer, or frame, which has at most one. The shader is
 /// given as its index in the game and the values of its parameters.
 pub(super) fn write_shader(
-    project: &Project,
+    shaders: &[fission_core::ast::ShaderEntry],
     shader: Option<(i32, &[[u8; 4]])>,
     notes: &mut Notes,
     out: &mut Vec<u8>,
 ) {
     let known = shader.and_then(|(index, values)| {
-        let entry = project.shaders().get(usize::try_from(index).ok()?)?;
-        (!entry.name.is_empty()).then_some((entry, values))
+        let entry = shaders.get(usize::try_from(index).ok()?)?;
+        Some((entry.file_name()?, &entry.parameters, values))
     });
-    let Some((entry, values)) = known else {
+    let Some((name, parameters, values)) = known else {
         if shader.is_some() {
-            notes
-                .add("some effects use shaders whose names the game does not have, and were reset");
+            notes.add("some effects refer to missing shader entries and were reset");
         }
         0u32.write(out);
         return;
     };
     1u32.write(out);
-    Text::from(entry.name.as_str()).write(out);
+    Text::from(name).write(out);
     (values.len() as u32).write(out);
     for (i, value) in values.iter().enumerate() {
-        let parameter = entry.parameters.get(i);
+        let parameter = parameters.get(i);
         Text::from(parameter.map_or("", |p| p.name.as_str())).write(out);
         parameter.map_or(0, |p| u32::from(p.param_type)).write(out);
         out.extend_from_slice(value);
@@ -658,6 +657,38 @@ fn extension_data(block: &[u8]) -> Result<Blob> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replacement_filename_keeps_the_shader_parameters() {
+        use fission_core::ast::{ShaderAlias, ShaderEntry, ShaderParam};
+
+        let filename = "000_Shader_0.fx";
+        let shader = ShaderEntry {
+            index: 0,
+            name: String::new(),
+            alias: Some(ShaderAlias::Generated(filename.into())),
+            source: Some("source".into()),
+            bytecode: vec![],
+            reflection: None,
+            uses_background: false,
+            parameters: vec![ShaderParam {
+                name: "gain".into(),
+                param_type: 1,
+            }],
+        };
+        let mut notes = Notes::default();
+        let mut data = Vec::new();
+        write_shader(&[shader], Some((0, &[[1, 2, 3, 4]])), &mut notes, &mut data);
+        let mut expected = Vec::new();
+        1u32.write(&mut expected);
+        Text::from(filename).write(&mut expected);
+        1u32.write(&mut expected);
+        Text::from("gain").write(&mut expected);
+        1u32.write(&mut expected);
+        expected.extend([1, 2, 3, 4]);
+        assert_eq!(data, expected);
+        assert_eq!(notes.into_vec(), Vec::<String>::new());
+    }
 
     #[test]
     fn extension_data_loses_the_runtime_pointer() {

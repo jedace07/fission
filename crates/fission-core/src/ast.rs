@@ -236,12 +236,23 @@ pub struct BinaryFileEntry {
     pub data_size: usize,
 }
 
+/// A replacement for a filename stripped from a compiled shader.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub enum ShaderAlias {
+    /// The same bytecode and source were found together under this name.
+    Matched(&'static str),
+    /// A unique filename based on the shader index.
+    Generated(String),
+}
+
 /// A pixel shader assembled from the primary (`0x2243`) and DirectX 9 (`0x225A`) shader banks.
 #[derive(Debug, Clone, Serialize)]
 pub struct ShaderEntry {
     pub index: usize,
     /// File name, or an empty string when the build stripped it.
     pub name: String,
+    /// Only populated when the original name is empty.
+    pub alias: Option<ShaderAlias>,
     /// HLSL source, when either bank carries it.
     pub source: Option<String>,
     /// Compiled DirectX 11 variants (`DXBC` containers).
@@ -255,14 +266,20 @@ pub struct ShaderEntry {
 }
 
 impl ShaderEntry {
-    /// File name, falling back to the bank index when the build stripped it.
+    /// The filename used by project effects, or none for an empty bank slot.
+    #[must_use]
+    pub fn file_name(&self) -> Option<&str> {
+        match &self.alias {
+            Some(ShaderAlias::Matched(name)) => Some(name),
+            Some(ShaderAlias::Generated(name)) => Some(name),
+            None => (!self.name.is_empty()).then_some(self.name.as_str()),
+        }
+    }
+
     #[must_use]
     pub fn label(&self) -> String {
-        if self.name.is_empty() {
-            format!("Shader#{}", self.index)
-        } else {
-            self.name.clone()
-        }
+        self.file_name()
+            .map_or_else(|| format!("Shader#{}", self.index), str::to_owned)
     }
 }
 

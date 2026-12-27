@@ -5,8 +5,8 @@ use std::fmt::Write;
 use crate::ace::{AceDatabase, AceTitle};
 use crate::ast::{
     Action, Condition, END_CHILD_EVENTS, Event, ExpressionData, ExpressionToken, Frame,
-    FrameEvents, INHERIT_SELECTION, NO_OPERATION, ObjectInfo, Parameter, ParameterValue, Placement,
-    RUN_CHILD_EVENTS, ScalarValue, builtin_object_type_name, is_object,
+    FrameEvents, INHERIT_SELECTION, NO_OPERATION, ObjectInfo, PackedVariableEntry, Parameter,
+    ParameterValue, Placement, RUN_CHILD_EVENTS, ScalarValue, builtin_object_type_name, is_object,
 };
 use crate::project::Project;
 
@@ -50,7 +50,7 @@ impl Names for Project {
 
     fn shader_name(&self, index: usize) -> Option<&str> {
         let shader = self.shaders().iter().find(|s| s.index == index)?;
-        Some(shader.name.as_str()).filter(|n| !n.is_empty())
+        shader.file_name()
     }
 
     fn sound_name(&self, handle: u32) -> Option<&str> {
@@ -271,21 +271,59 @@ pub struct ConditionLine {
 
 #[must_use]
 pub fn event_lines(project: &dyn Names, ev: &Event) -> EventLines {
-    let conditions = ev
-        .conditions
-        .iter()
-        .filter(|c| !matches!((c.object_type, c.num), INHERIT_SELECTION | END_CHILD_EVENTS))
-        .map(|c| ConditionLine {
-            text: format_condition(project, c),
-            is_separator: matches!((c.object_type, c.num), OR_FILTERED | OR_LOGICAL),
-        })
-        .collect();
-    EventLines {
-        conditions,
-        actions: visible_actions(ev)
-            .map(|a| format_action(project, a))
-            .collect(),
+    let mut lines = EventLines::default();
+    for c in &ev.conditions {
+        let id = (c.object_type, c.num);
+        if matches!(id, INHERIT_SELECTION | END_CHILD_EVENTS) {
+            continue;
+        }
+        // The build loses the order of these conditions. As in the project
+        // writer, show the filters before the random selection.
+        if is_object(c.object_type)
+            && c.num == -34
+            && let Some(ParameterValue::PackedTests {
+                flag_mask,
+                flag_states,
+                entries,
+            }) = c.parameters.iter().find(|p| p.code == 68).map(|p| &p.value)
+        {
+            let subject = resolve_subject(project, c.object_type, c.object_info);
+            for test in packed_tests(project, c.object_info, *flag_mask, *flag_states, entries) {
+                lines.conditions.push(ConditionLine {
+                    text: format!("{subject}.{test}"),
+                    is_separator: false,
+                });
+            }
+            lines.conditions.push(ConditionLine {
+                text: condition_title(project, c),
+                is_separator: false,
+            });
+        } else {
+            lines.conditions.push(ConditionLine {
+                text: format_condition(project, c),
+                is_separator: matches!(id, OR_FILTERED | OR_LOGICAL),
+            });
+        }
     }
+    for action in visible_actions(ev) {
+        // A combined assignment stores its own axis first. Keeping that order
+        // matters if the next expression reads a coordinate that just changed.
+        if is_object(action.object_type)
+            && let (num @ (2 | 3), [first, second]) = (action.num, action.parameters.as_slice())
+        {
+            for (axis, param) in [(num, first), (5 - num, second)] {
+                lines.actions.push(action_title(
+                    project,
+                    action,
+                    axis,
+                    std::slice::from_ref(param),
+                ));
+            }
+        } else {
+            lines.actions.push(format_action(project, action));
+        }
+    }
+    lines
 }
 
 fn visible_actions(ev: &Event) -> impl Iterator<Item = &Action> {
@@ -296,31 +334,32 @@ fn visible_actions(ev: &Event) -> impl Iterator<Item = &Action> {
 
 #[must_use]
 pub fn format_condition(project: &dyn Names, cnd: &Condition) -> String {
-    let title = project.ace_db().condition_title(cnd.object_type, cnd.num);
     let tests = cnd.parameters.iter().find_map(|p| match &p.value {
         ParameterValue::PackedTests { .. } => Some(format_parameter(project, p, cnd.object_info)),
         _ => None,
     });
-    let line = match (tests, cnd.num) {
-        // The merged form of "flag is on" is nothing but its tests.
-        (Some(tests), -25) => format!(
-            "{}: {tests}",
-            resolve_subject(project, cnd.object_type, cnd.object_info)
-        ),
-        (tests, _) => {
-            let mut line = format_ace(
-                project,
-                title.as_ref(),
-                "Condition",
-                (cnd.object_type, cnd.num, cnd.object_info),
-                &cnd.parameters,
+    if let Some(tests) = tests {
+        if cnd.num == -25 {
+            let subject = resolve_subject(project, cnd.object_type, cnd.object_info);
+            return format!(
+                "{}{subject}: {tests}",
+                if cnd.negated { "NOT " } else { "" }
             );
-            if let Some(tests) = tests {
-                let _ = write!(line, " where {tests}");
-            }
-            line
         }
-    };
+        return format!("{} where {tests}", condition_title(project, cnd));
+    }
+    condition_title(project, cnd)
+}
+
+fn condition_title(project: &dyn Names, cnd: &Condition) -> String {
+    let title = project.ace_db().condition_title(cnd.object_type, cnd.num);
+    let line = format_ace(
+        project,
+        title.as_ref(),
+        "Condition",
+        (cnd.object_type, cnd.num, cnd.object_info),
+        &cnd.parameters,
+    );
     if cnd.negated {
         format!("NOT {line}")
     } else {
@@ -330,7 +369,6 @@ pub fn format_condition(project: &dyn Names, cnd: &Condition) -> String {
 
 #[must_use]
 pub fn format_action(project: &dyn Names, act: &Action) -> String {
-    let ace = (act.object_type, act.num, act.object_info);
     // The two-operand forms of "set X" and "set Y" carry both coordinates, their own first.
     if is_object(act.object_type)
         && let (2 | 3, [first, second]) = (act.num, act.parameters.as_slice())
@@ -347,8 +385,18 @@ pub fn format_action(project: &dyn Names, act: &Action) -> String {
             format_parameter(project, y, act.object_info),
         );
     }
-    let title = project.ace_db().action_title(act.object_type, act.num);
-    format_ace(project, title.as_ref(), "Action", ace, &act.parameters)
+    action_title(project, act, act.num, &act.parameters)
+}
+
+fn action_title(project: &dyn Names, act: &Action, num: i16, params: &[Parameter]) -> String {
+    let title = project.ace_db().action_title(act.object_type, num);
+    format_ace(
+        project,
+        title.as_ref(),
+        "Action",
+        (act.object_type, num, act.object_info),
+        params,
+    )
 }
 
 fn format_ace(
@@ -450,6 +498,14 @@ pub fn format_parameter(project: &dyn Names, param: &Parameter, owner: u16) -> S
         ParameterValue::Animation(i) => animation_name(*i),
         ParameterValue::Directions(mask) => format_directions(*mask),
         ParameterValue::Effect(effect) => effect_label(project, *effect),
+        ParameterValue::String(s) if param.code == 64 => {
+            // The editor stores built-in effects as strings, including an
+            // empty name for "none". Shader filenames retain their extension.
+            INK_EFFECTS
+                .iter()
+                .find(|(_, name)| s == name)
+                .map_or_else(|| format!("{s:?}"), |(id, _)| ink_effect_name(*id))
+        }
         ParameterValue::String(s) => format!("{s:?}"),
         ParameterValue::Color(c) => format_color(*c),
         ParameterValue::Sample { handle, name, .. } => {
@@ -510,28 +566,9 @@ pub fn format_parameter(project: &dyn Names, param: &Parameter, owner: u16) -> S
             flag_mask,
             flag_states,
             entries,
-        } => {
-            let flags = (0..32).filter(|n| (flag_mask >> n) & 1 != 0).map(|n| {
-                let state = if (flag_states >> n) & 1 != 0 {
-                    "on"
-                } else {
-                    "off"
-                };
-                format!("Flag[{n}] is {state}")
-            });
-            let values = entries.iter().map(|e| {
-                let index = indexed_name(
-                    e.index as usize,
-                    alterable_value_name(project, owner, e.index as u16),
-                );
-                let value = match e.value {
-                    ScalarValue::Int(v) => v.to_string(),
-                    ScalarValue::Double(v) => format!("{v:?}"),
-                };
-                format!("AltVal[{index}] {} {value}", comparison_op(e.comparison))
-            });
-            flags.chain(values).collect::<Vec<_>>().join(" && ")
-        }
+        } => packed_tests(project, owner, *flag_mask, *flag_states, entries)
+            .collect::<Vec<_>>()
+            .join(" && "),
         ParameterValue::ObjectScope { object_infos } => object_infos
             .iter()
             .map(|&oi| object_label(project, oi))
@@ -547,6 +584,37 @@ pub fn format_parameter(project: &dyn Names, param: &Parameter, owner: u16) -> S
             format!("Raw(code={}, {len} bytes: {hex_preview})", param.code)
         }
     }
+}
+
+fn packed_tests<'a>(
+    project: &'a dyn Names,
+    owner: u16,
+    flag_mask: u32,
+    flag_states: u32,
+    entries: &'a [PackedVariableEntry],
+) -> impl Iterator<Item = String> + 'a {
+    let flags = (0..32)
+        .filter(move |n| (flag_mask >> n) & 1 != 0)
+        .map(move |n| {
+            let state = if (flag_states >> n) & 1 != 0 {
+                "on"
+            } else {
+                "off"
+            };
+            format!("Flag[{n}] is {state}")
+        });
+    let values = entries.iter().map(move |e| {
+        let index = indexed_name(
+            e.index as usize,
+            alterable_value_name(project, owner, e.index as u16),
+        );
+        let value = match e.value {
+            ScalarValue::Int(v) => v.to_string(),
+            ScalarValue::Double(v) => format!("{v:?}"),
+        };
+        format!("AltVal[{index}] {} {value}", comparison_op(e.comparison))
+    });
+    flags.chain(values)
 }
 
 fn indexed_name(index: usize, name: Option<&str>) -> String {
@@ -618,15 +686,32 @@ fn effect_label(project: &dyn Names, effect: u16) -> String {
     ink_effect_name(effect)
 }
 
+const INK_EFFECTS: &[(u16, &str)] = &[
+    (0, ""),
+    (2, "Invert"),
+    (9, "Add"),
+    (10, "Mono"),
+    (11, "Sub"),
+];
+
+/// The string stored in a project's effect selection parameter.
+#[must_use]
+pub fn project_ink_effect(effect: u16) -> Option<&'static str> {
+    INK_EFFECTS
+        .iter()
+        .find(|(id, _)| *id == effect)
+        .map(|(_, name)| *name)
+}
+
 /// Name of a built-in ink effect.
 #[must_use]
 pub fn ink_effect_name(effect: u16) -> String {
     match effect {
         0 => "none".to_string(),
         1 => "semi-transparent".to_string(),
-        2 => "invert".to_string(),
-        9 => "add".to_string(),
-        n => format!("ink effect {n}"),
+        n => {
+            project_ink_effect(n).map_or_else(|| format!("ink effect {n}"), str::to_ascii_lowercase)
+        }
     }
 }
 

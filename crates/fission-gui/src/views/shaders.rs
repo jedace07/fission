@@ -1,7 +1,7 @@
 //! Shader sources, or what compiled shaders say about themselves.
 
 use eframe::egui::{self, RichText, Ui};
-use fission_core::ast::ShaderEntry;
+use fission_core::ast::{ShaderAlias, ShaderEntry};
 
 use crate::command::{self, Command, Export, ViewCommand};
 use crate::cx::Cx;
@@ -93,6 +93,17 @@ fn header(ui: &mut Ui, cx: &mut Cx<'_>, shader: &ShaderEntry) {
 
 fn contents(ui: &mut Ui, cx: &Cx<'_>, shader: &ShaderEntry) {
     let colors = cx.colors;
+    match &shader.alias {
+        Some(ShaderAlias::Matched(_)) => {
+            widgets::hint(ui, "Filename inferred from matching shader code.", colors);
+        }
+        Some(ShaderAlias::Generated(_)) => widgets::hint(
+            ui,
+            "The build removed this filename. Fission assigned a replacement.",
+            colors,
+        ),
+        None => {}
+    }
     if !shader.parameters.is_empty() {
         widgets::section(ui, "Parameters", colors, |ui| {
             ui.horizontal_wrapped(|ui| {
