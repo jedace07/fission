@@ -2,13 +2,6 @@
 
 What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line. It is experimental. Both protect the game and its data file.
 
-## 3. Publish builds
-
-There are no downloads, and CI only runs on Linux. Most Fusion users are on Windows, where nothing has been tested.
-
-- Add Windows to the CI matrix and fix what fails.
-- Build `fission`, `fission-gui`, and `fission-mcp` for Linux and Windows when a version tag is pushed, and attach them to a GitHub release.
-
 ## 4. Name more extension actions
 
 Some lines still read `Action(37, 158)`, because the extension file has no names or the game does not include it. Add a file to `crates/fission-core/data/extensions/`. The [format notes](format/02-events-and-assets.md#3-ace-names) describe it. Set `inferred = true` when the names come from observed use. `cargo run -p fission-core --example ace_survey -- --unresolved game.exe` looks for actions without names.
