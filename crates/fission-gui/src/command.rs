@@ -24,6 +24,7 @@ pub enum Command {
     },
     PlaySound(usize),
     TogglePlayback,
+    SaveProject,
     ToggleShortcuts,
     Quit,
     View(ViewCommand),
@@ -192,6 +193,11 @@ const fn ctrl_shift(key: Key) -> KeyboardShortcut {
     )
 }
 
+pub const SAVE_PROJECT: Action = Action::global(
+    "Save as project",
+    Command::SaveProject,
+    &[ctrl_shift(Key::S)],
+);
 pub const OPEN: Action = Action::global("Open file", Command::ChooseFile, &[ctrl(Key::O)]);
 pub const BACK: Action = Action::global("Back", Command::Back, &[alt(Key::ArrowLeft)]);
 pub const FORWARD: Action = Action::global("Forward", Command::Forward, &[alt(Key::ArrowRight)]);
@@ -264,7 +270,7 @@ const DESELECT: Action = Action::view(
 pub const GROUPS: [(&str, &[Action]); 4] = [
     (
         "Application",
-        &[OPEN, BACK, FORWARD, PLAYBACK, SHORTCUTS, QUIT],
+        &[OPEN, SAVE_PROJECT, BACK, FORWARD, PLAYBACK, SHORTCUTS, QUIT],
     ),
     (
         "Selection",

@@ -269,3 +269,16 @@ fn decodes_every_asset() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn project_notes_stay_until_dismissed() {
+    let mut window = builder().build_eframe(|cc| App::new(cc, None));
+    window.state_mut().build_report = Some("Test notes".into());
+    window.run_steps(5);
+    window.get_by_label("Save as project (experimental)");
+    window.get_by_label("Copy notes");
+    window.get_by_label("Test notes");
+    window.get_by_label("Close").click();
+    window.run_steps(4);
+    assert!(window.state().build_report.is_none());
+}

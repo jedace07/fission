@@ -92,6 +92,8 @@ pub struct App {
     jobs: Jobs,
     player: Player,
     notices: Notices,
+    building: bool,
+    pub(crate) build_report: Option<String>,
     shortcuts_open: bool,
     input: ViewInput,
 }
@@ -114,6 +116,8 @@ impl App {
             document: None,
             opening: None,
             notices: Notices::default(),
+            building: false,
+            build_report: None,
             shortcuts_open: false,
             input: ViewInput::default(),
         };
@@ -150,6 +154,18 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                     self.document = Some(document);
                 }
+                Outcome::Built(result) => {
+                    self.building = false;
+                    self.build_report = match result {
+                        Ok(Some((path, notes))) => Some(format!(
+                            "Saved {}\n\n• {}.",
+                            path.display(),
+                            notes.join(".\n• ")
+                        )),
+                        Ok(None) => None,
+                        Err(e) => Some(format!("Couldn't save the project. {e}")),
+                    };
+                }
                 Outcome::Saved(path) => {
                     self.notices.info(format!("Saved {}", jobs::name(&path)));
                 }
@@ -169,6 +185,14 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, command: Command) {
         match command {
+            Command::SaveProject => {
+                if !self.building
+                    && let Some(doc) = &self.document
+                {
+                    self.building = true;
+                    self.jobs.save_project(Arc::clone(&doc.project));
+                }
+            }
             Command::ChooseFile => self.jobs.choose_file(),
             Command::Open(path) => self.open(path),
             Command::ToggleShortcuts => self.shortcuts_open = !self.shortcuts_open,
@@ -267,6 +291,7 @@ impl App {
     fn status_bar(&self, ui: &mut Ui) {
         let status = match (&self.opening, &self.document) {
             (Some(path), _) => format!("Opening {}…", jobs::name(path)),
+            (None, _) if self.building => "Saving project…".to_owned(),
             (None, Some(document)) => document.status.clone(),
             (None, None) => return,
         };
@@ -275,7 +300,7 @@ impl App {
             .frame(self.bar(margin::STATUS_BAR))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if self.opening.is_some() {
+                    if self.opening.is_some() || self.building {
                         ui.add(egui::Spinner::new().size(size::SMALL_ICON));
                     }
                     let label = RichText::new(status)
@@ -328,6 +353,7 @@ impl App {
             return;
         };
         let mut cx = Cx {
+            building: self.building,
             project: &document.project,
             usage: &document.usage,
             images: &mut document.images,
@@ -462,7 +488,9 @@ impl eframe::App for App {
         if let Some(path) = dropped {
             self.open(path);
         }
-        for command in command::read_keyboard(&ctx, self.shortcuts_open) {
+        for command in
+            command::read_keyboard(&ctx, self.shortcuts_open || self.build_report.is_some())
+        {
             self.run(&ctx, command);
         }
         self.input.advance();
@@ -474,6 +502,29 @@ impl eframe::App for App {
         self.navigation(ui, &mut commands);
         self.content(ui, &mut commands);
         self.shortcuts(&ctx);
+        if let Some(report) = &self.build_report {
+            let modal = egui::Modal::new(egui::Id::unique("build_report")).show(&ctx, |ui| {
+                ui.set_width(540.0);
+                ui.heading("Save as project (experimental)");
+                ui.label("Nobody has opened a rebuilt project in the Fusion editor yet.");
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.5)
+                    .show(ui, |ui| {
+                        ui.label(report);
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Copy notes").clicked() {
+                        ctx.copy_text(report.clone());
+                    }
+                    ui.button("Close").clicked()
+                })
+                .inner
+            });
+            if modal.inner || modal.should_close() {
+                self.build_report = None;
+            }
+        }
         self.notices.show(&ctx, self.colors, size::STATUS_BAR);
         drop_hint(&ctx, self.colors);
 

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 eframe.workspace = true
 fission-core.workspace = true
+fission-mfa.workspace = true
 resvg.workspace = true
 rfd.workspace = true
 rodio.workspace = true

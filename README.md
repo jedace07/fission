@@ -9,7 +9,7 @@ Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. I
 - **Extracts assets.** Images are saved as PNG, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC.
 - **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
 - **Reads `.mfa` project files.** This covers global events, behaviors, comments, and value names. An unmodified project is written back byte for byte.
-- **Rebuilds projects from games (experimental).** `fission mfa build` writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
+- **Rebuilds projects from games (experimental).** Use **Save as project** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
 
 The desktop app shows:
 

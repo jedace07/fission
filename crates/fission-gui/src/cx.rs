@@ -14,6 +14,7 @@ use crate::place::Place;
 use crate::theme::Colors;
 
 pub struct Cx<'a> {
+    pub building: bool,
     pub project: &'a Arc<Project>,
     pub usage: &'a Usage,
     pub images: &'a mut ImageStore,

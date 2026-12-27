@@ -19,6 +19,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                 ui.set_max_width(980.0);
                 tiles(ui, cx);
                 ui.add_space(space::XL);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!cx.building,egui::Button::new("Save as project"))
+                        .on_hover_text(crate::command::SAVE_PROJECT.shortcut_text(ui.ctx())).clicked() {
+                        cx.commands.push(Command::SaveProject);
+                    }
+                    widgets::hint(ui, "Experimental. Nobody has opened a rebuilt project in the Fusion editor yet.", cx.colors);
+                });
+                ui.add_space(space::XL);
                 application(ui, cx);
                 packed_files(ui, cx);
             });

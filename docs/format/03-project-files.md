@@ -184,6 +184,8 @@ Projects refer to extensions but don't contain them, so `fission mfa events` tak
 
 ## 8. Reconstructing a Project
 
+The desktop overview offers **Save as project** (Ctrl+Shift+S). Both interfaces refuse to replace the source game or its separate data file. They write to a temporary file before replacing the destination.
+
 `fission mfa build` goes the other way and turns a game into a project. It undoes everything that the compiler does to [events](02-events-and-assets.md#constant-operands-stored-inline-build--296), so that they only use the actions and conditions of the editor. What the game does not have is left empty or gets a default, and the command lists it.
 
 This was checked as follows, on ten pairs and on 39 games:

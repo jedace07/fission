@@ -1,28 +1,6 @@
 # Roadmap
 
-What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works from the command line and is experimental.
-
-## 1. Protect the game's data file in `mfa build`
-
-`fission mfa build game.exe -o game.dat --force` can overwrite the game's own data. `build` in `crates/fission-cli/src/mfa.rs` only compares the output with the path that was passed in. A game can keep its data in a `.dat` file next to the `.exe`, and that file is memory-mapped while the project is written.
-
-- Move the check, the 4 GiB limit, and the write into one function in `crates/fission-mfa/src/reconstruct/mod.rs`, for example `reconstruct_to_file(project, output) -> Result<Vec<String>>`. It returns the notes.
-- Refuse the output if its canonical path equals that of `project.package().container().source_path()` or `data_path()`.
-- Keep the `--force` check in the command line. The save dialog of the desktop app asks about replacing files itself.
-- Test it with an `.exe` that has a separate `.dat`.
-
-## 2. Add "Save as project" to the desktop app
-
-The app can't rebuild projects yet. `fission_mfa::reconstruct::reconstruct` does the work and returns the project with notes about what was lost.
-
-- Add `fission-mfa` to `crates/fission-gui/Cargo.toml`.
-- Add a command to `command.rs`. Ctrl+Shift+S is free. Put a labeled button on the overview, because that is the first page of an open game.
-- Label it experimental, in the button's section and in the dialog with the results. Say that nobody has opened a rebuilt project in the Fusion editor yet.
-- Run it through `Jobs` in `jobs.rs`. Ask for the path before building, because large games take about 20 seconds and 6 GB of memory. Existing exports encode first and ask second.
-- Show progress in the status bar, as `opening` does, and allow one build at a time. `Outcome::Failed` clears `opening`, so give builds an outcome of their own that carries a `Result`.
-- Show the notes in a dialog when the build is done, with a button that copies them. A notice disappears too soon to read them. The keyboard shortcuts window in `app.rs` is an example of a dialog.
-- Use the function from task 1 to write the file.
-- Add a test to `crates/fission-gui/src/tests.rs`, which runs the window without a display.
+What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line. It is experimental. Both protect the game and its data file.
 
 ## 3. Publish builds
 

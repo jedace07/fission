@@ -36,6 +36,36 @@ pub struct Reconstruction {
     pub notes: Vec<String>,
 }
 
+/// Saves a rebuilt project and returns its reconstruction notes.
+pub fn reconstruct_to_file(project: &Project, output: &std::path::Path) -> Result<Vec<String>> {
+    use std::io::Write;
+    let container = project.package().container();
+    if output.try_exists()? {
+        let target = output.canonicalize()?;
+        for input in [container.source_path(), container.data_path()] {
+            if target == input.canonicalize()? {
+                return Err(FissionError::Unsupported(
+                    "the output can't replace the game or its data file".into(),
+                ));
+            }
+        }
+    }
+    let Reconstruction { mfa, notes } = reconstruct(project)?;
+    let bytes = mfa.to_bytes();
+    if u32::try_from(bytes.len()).is_err() {
+        return Err(FissionError::Unsupported(
+            "the project would be larger than 4 GiB".into(),
+        ));
+    }
+    // Replace the directory entry so even a hard link cannot truncate mapped data.
+    let mut file = tempfile::NamedTempFile::new_in(
+        output.parent().unwrap_or_else(|| std::path::Path::new(".")),
+    )?;
+    file.write_all(&bytes)?;
+    file.persist(output).map_err(|e| e.error)?;
+    Ok(notes)
+}
+
 /// Builds a project that has the contents of a compiled game.
 pub fn reconstruct(project: &Project) -> Result<Reconstruction> {
     let package = project.package();

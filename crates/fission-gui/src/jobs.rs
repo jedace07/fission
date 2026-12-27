@@ -21,6 +21,7 @@ pub enum Outcome {
         path: PathBuf,
         took: Duration,
     },
+    Built(Result<Option<(PathBuf, Vec<String>)>, String>),
     Saved(PathBuf),
     Failed(String),
 }
@@ -53,6 +54,32 @@ impl Jobs {
                 let _ = sender.send(outcome);
                 ctx.request_repaint();
             }
+        });
+    }
+
+    pub fn save_project(&self, project: Arc<Project>) {
+        self.run(move || {
+            let path = rfd::FileDialog::new()
+                .set_title("Save as project (experimental)")
+                .add_filter("Fusion project", &["mfa"])
+                .set_file_name(
+                    project
+                        .package()
+                        .container()
+                        .source_path()
+                        .with_extension("mfa")
+                        .file_name()?
+                        .to_string_lossy(),
+                )
+                .save_file();
+            Some(Outcome::Built(
+                path.map(|path| {
+                    fission_mfa::reconstruct::reconstruct_to_file(&project, &path)
+                        .map(|notes| (path, notes))
+                        .map_err(|e| e.to_string())
+                })
+                .transpose(),
+            ))
         });
     }
 

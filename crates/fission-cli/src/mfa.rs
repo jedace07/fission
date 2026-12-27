@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use fission_core::Project;
 use fission_core::assets::detect_audio_extension;
-use fission_mfa::reconstruct::{Reconstruction, reconstruct};
+use fission_mfa::reconstruct::reconstruct_to_file;
 use fission_mfa::view::ProjectView;
 use fission_mfa::{FrameEntry, Mfa};
 
@@ -92,24 +92,14 @@ fn open(path: &Path) -> Result<Mfa, Box<dyn Error>> {
 }
 
 fn build(game: &Path, output: &Path, force: bool) -> Result<(), Box<dyn Error>> {
-    if output.exists() {
-        if !force {
-            return Err(format!(
-                "{} already exists. Pass --force to replace it",
-                output.display()
-            )
-            .into());
-        }
-        if fs::canonicalize(output)? == fs::canonicalize(game)? {
-            return Err("the output can't replace the game".into());
-        }
+    if output.exists() && !force {
+        return Err(format!(
+            "{} already exists. Pass --force to replace it",
+            output.display()
+        )
+        .into());
     }
-    let Reconstruction { mfa, notes } = reconstruct(&Project::open(game)?)?;
-    let bytes = mfa.to_bytes();
-    if u32::try_from(bytes.len()).is_err() {
-        return Err("the project would be larger than 4 GiB, which the format can't store".into());
-    }
-    fs::write(output, bytes)?;
+    let notes = reconstruct_to_file(&Project::open(game)?, output)?;
     println!("Saved {}", output.display());
     println!("Notes:");
     for note in notes {
