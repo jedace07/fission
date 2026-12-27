@@ -8,7 +8,7 @@ Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. I
 - **Decompiles event sheets.** Groups and child events are nested, and values read like `"Door".AltVal[2] += 5`. Action names come from the built-in objects, from the game's `.mfx` extension files, and from [TOML files](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
 - **Extracts assets.** Images are saved as PNG, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC.
 - **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
-- **Reads `.mfa` project files.** This covers global events, behaviors, comments, and value names. An unmodified project is written back byte for byte.
+- **Reads `.mfa` project files.** Open a project in the desktop app to browse and copy global events, frame sheets and object behaviors. The MCP server supports `list_frames`, `get_frame`, `get_events` and `search_events` for projects. Use `get_project_sheet` with a frame index for a complete sheet with behaviors, or omit the index for global events. An unmodified project is written back byte for byte.
 - **Rebuilds projects from games (experimental).** Use **Save as project** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
 
 The desktop app shows:

@@ -1490,6 +1490,7 @@ dependencies = [
  "rfd",
  "rodio",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -1497,6 +1498,7 @@ name = "fission-mcp"
 version = "0.1.0"
 dependencies = [
  "fission-core",
+ "fission-mfa",
  "rmcp",
  "schemars",
  "serde",

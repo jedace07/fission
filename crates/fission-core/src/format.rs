@@ -224,6 +224,9 @@ pub fn format_event(project: &dyn Names, ev: &Event) -> String {
 
 fn write_event(out: &mut String, project: &dyn Names, ev: &Event, pad: &str) {
     if let Some(text) = comment_text(project, ev) {
+        if text.is_empty() {
+            let _ = writeln!(out, "{pad}//");
+        }
         for line in text.lines() {
             let _ = writeln!(out, "{pad}// {line}");
         }

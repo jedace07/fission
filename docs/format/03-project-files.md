@@ -2,6 +2,8 @@
 
 The layout of the files that the Fusion 2.5 editor saves. They were checked against 209 openly licensed projects with 591 frames, from builds 281 to 296. `fission-mfa` reads all of them and writes each one back byte for byte.
 
+The desktop and MCP readers keep the original frame indices when they skip unreadable frames. Object handles are local to each frame. A project frame stores its events in a separate sheet, with its own comments and references to objects outside the frame.
+
 ## 1. Conventions
 
 Integers are little-endian. These types come up everywhere:

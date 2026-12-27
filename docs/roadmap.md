@@ -2,9 +2,9 @@
 
 What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line. It is experimental. Both protect the game and its data file.
 
-## 5. Open `.mfa` files in more places
+The desktop app and MCP server now read project sheets. CI checks Linux and Windows. The Downloads workflow packages both platforms and publishes on version tags. The Windows build still needs a run on GitHub.
 
-Only the command line reads them. The desktop app and the MCP server take a `fission_core::Project`. `fission_mfa::view::ProjectView` presents a project with the types that the event formatter uses, so it is the place to start.
+The extension survey found 15 more action names from their arguments. Other actions still have no name. Run `cargo run -p fission-core --example ace_survey -- --unresolved game.exe` to find them.
 
 ## 6. Finish rebuilding projects
 

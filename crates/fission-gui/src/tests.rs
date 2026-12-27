@@ -282,3 +282,54 @@ fn project_notes_stay_until_dismissed() {
     window.run_steps(4);
     assert!(window.state().build_report.is_none());
 }
+
+#[test]
+fn opens_project_sheets() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("example.MFA");
+    let mut project = fission_mfa::Mfa::default();
+    project.header.name = "Sample project".into();
+    let frame = fission_mfa::frame::Frame {
+        name: "Opening".into(),
+        ..Default::default()
+    };
+    project
+        .frames
+        .push(fission_mfa::FrameEntry::Frame(Box::new(frame)));
+    std::fs::write(&path, project.to_bytes()).unwrap();
+    let mut window = builder().build_eframe(move |cc| App::new(cc, Some(path)));
+    settle(&mut window);
+    window.get_by_label("Sample project");
+    window.get_by_label("Opening");
+    window.get_by_label("Global events").click();
+    window.run_steps(4);
+    window.get_by_label("No global events.");
+    assert!(window.query_by_label("Save as project").is_none());
+}
+
+#[test]
+fn overview_offers_project_saving_and_protects_both_inputs() {
+    let folder = tempfile::tempdir().unwrap();
+    let exe = folder.path().join("game.exe");
+    let dat = exe.with_extension("dat");
+    // A stub with one section ending at EOF, and a Unicode CCN header.
+    let mut stub = [0u8; 128];
+    stub[..2].copy_from_slice(b"MZ");
+    stub[60] = 64;
+    stub[64..66].copy_from_slice(b"PE");
+    stub[70] = 1;
+    stub[104] = 128;
+    let data = b"PAMU\x02\x03\0\0\x03\0\0\0\x28\x01\0\0";
+    std::fs::write(&exe, stub).unwrap();
+    std::fs::write(&dat, data).unwrap();
+    let mut window = builder().build_eframe(|cc| App::new(cc, Some(exe.clone())));
+    settle(&mut window);
+    window.get_by_label("Save as project");
+    let project = window.state().project().unwrap();
+    for path in [&exe, &dat] {
+        let error = fission_mfa::reconstruct::reconstruct_to_file(project, path).unwrap_err();
+        assert!(error.to_string().contains("can't replace"));
+    }
+    assert_eq!(std::fs::read(exe).unwrap(), stub);
+    assert_eq!(std::fs::read(dat).unwrap(), data);
+}

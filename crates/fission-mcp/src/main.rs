@@ -6,7 +6,9 @@ use std::sync::{Arc, RwLock};
 
 use fission_core::Project;
 use fission_core::format::format_event;
+mod session;
 use fission_core::xref::XrefTarget;
+use fission_mfa::view::SourceProject;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -14,10 +16,11 @@ use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt, tool, tool_handler,
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use session::Session;
 
 #[derive(Clone)]
 struct FissionServer {
-    projects: Arc<RwLock<HashMap<String, Arc<Project>>>>,
+    projects: Arc<RwLock<HashMap<String, Arc<Session>>>>,
     next_id: Arc<AtomicU64>,
     #[expect(dead_code, reason = "dispatched via rmcp #[tool_handler] macro")]
     tool_router: ToolRouter<Self>,
@@ -33,6 +36,16 @@ impl FissionServer {
     }
 
     fn get_project(&self, project_id: &str) -> Result<Arc<Project>, McpError> {
+        match self.session(project_id)?.as_ref() {
+            Session::Game(p) => Ok(Arc::clone(p)),
+            Session::Source(..) => Err(McpError::invalid_params(
+                "This tool requires a compiled game. For .mfa files use list_frames, get_frame, get_events, search_events or get_project_sheet.",
+                None,
+            )),
+        }
+    }
+
+    fn session(&self, project_id: &str) -> Result<Arc<Session>, McpError> {
         let guard = self
             .projects
             .read()
@@ -55,7 +68,7 @@ fn json_ok(value: &Value) -> Result<CallToolResult, McpError> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct OpenProjectArgs {
-    /// Absolute path to a Clickteam Fusion `.exe`, `.dat`, or `.ccn` file.
+    /// Absolute path to a Clickteam Fusion `.exe`, `.dat`, `.ccn`, or `.mfa` file.
     path: String,
 }
 
@@ -95,6 +108,13 @@ struct GetObjectArgs {
     project_id: String,
     /// Object handle (`ObjectInfo` ID).
     handle: u16,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectSheetArgs {
+    project_id: String,
+    /// Omit to read global events.
+    frame_index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -207,43 +227,69 @@ fn default_text_format() -> String {
 #[tool_router]
 impl FissionServer {
     #[tool(
-        description = "Open a Clickteam Fusion .exe, .dat, or .ccn file lazily (mmap-backed), parse structure/events, build cross-references, and return a project_id + summary."
+        description = "Open a Fusion game or .mfa project. Projects support frame layouts, event sheets and event search."
     )]
     fn open_project(
         &self,
         Parameters(args): Parameters<OpenProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let project = Project::open(&args.path).map_err(|e| {
-            McpError::invalid_params(format!("failed to open '{}': {e}", args.path), None)
-        })?;
-        let summary = project.summary();
-        let total_events: usize = project.frames().iter().map(|f| f.events.events.len()).sum();
-
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let project_id = format!("proj-{id_num}");
 
-        let response = json!({
-            "project_id": project_id,
-            "summary": summary,
-            "app_header": project.app_header(),
-            "object_count": project.objects().len(),
-            "extension_count": project.extensions().len(),
-            "extracted_ace_schema_count": project.ace_db().extension_schemas().len(),
-            "global_value_count": project.global_values().len(),
-            "global_string_count": project.global_strings().len(),
-            "shader_count": project.shaders().len(),
-            "image_count": project.image_entries().len(),
-            "sound_count": project.sound_entries().len(),
-            "binary_file_count": project.binary_files().len(),
-            "total_event_count": total_events,
-            "fastloop_count": project.xrefs().fastloop_names().len(),
-        });
+        let path = std::path::Path::new(&args.path);
+        let (session, response) = if SourceProject::matches(path) {
+            let source = SourceProject::open(path)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let total: usize = source
+                .view
+                .frames()
+                .iter()
+                .map(|f| f.sheet.events.events.len())
+                .sum();
+            let response = json!({
+                "project_id": project_id,
+                "format": "mfa",
+                "summary": {
+                    "app_name": source.name,
+                    "source_path": path,
+                    "build": source.build,
+                    "frame_count": source.frame_count,
+                    "readable_frames": source.view.frames().len(),
+                },
+                "total_event_count": total,
+            });
+            (Session::Source(args.path, Box::new(source)), response)
+        } else {
+            let project = Project::open(&args.path).map_err(|e| {
+                McpError::invalid_params(format!("failed to open '{}': {e}", args.path), None)
+            })?;
+            let summary = project.summary();
+            let total_events: usize = project.frames().iter().map(|f| f.events.events.len()).sum();
 
+            let response = json!({
+                "project_id": project_id,
+                "summary": summary,
+                "app_header": project.app_header(),
+                "object_count": project.objects().len(),
+                "extension_count": project.extensions().len(),
+                "extracted_ace_schema_count": project.ace_db().extension_schemas().len(),
+                "global_value_count": project.global_values().len(),
+                "global_string_count": project.global_strings().len(),
+                "shader_count": project.shaders().len(),
+                "image_count": project.image_entries().len(),
+                "sound_count": project.sound_entries().len(),
+                "binary_file_count": project.binary_files().len(),
+                "total_event_count": total_events,
+                "fastloop_count": project.xrefs().fastloop_names().len(),
+            });
+
+            (Session::Game(Arc::new(project)), response)
+        };
         let mut guard = self
             .projects
             .write()
             .map_err(|_| McpError::internal_error("project lock poisoned", None))?;
-        guard.insert(project_id, Arc::new(project));
+        guard.insert(project_id, Arc::new(session));
 
         json_ok(&response)
     }
@@ -257,6 +303,19 @@ impl FissionServer {
         let list: Vec<Value> = guard
             .iter()
             .map(|(id, p)| {
+                let p = match p.as_ref() {
+                    Session::Game(p) => p,
+                    Session::Source(path, p) => {
+                        return json!({
+                            "project_id": id,
+                            "source_path": path,
+                            "app_name": p.name,
+                            "build": p.build,
+                            "frames": p.frame_count,
+                            "format": "mfa",
+                        });
+                    }
+                };
                 let s = p.summary();
                 json!({
                     "project_id": id,
@@ -268,6 +327,34 @@ impl FissionServer {
             })
             .collect();
         json_ok(&json!({ "projects": list }))
+    }
+
+    #[tool(
+        description = "Read a complete .mfa frame sheet with object behaviors, or omit frame_index for global events."
+    )]
+    fn get_project_sheet(
+        &self,
+        Parameters(args): Parameters<ProjectSheetArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let session = self.session(&args.project_id)?;
+        let Session::Source(_, source) = session.as_ref() else {
+            return Err(McpError::invalid_params(
+                "This tool requires an .mfa project",
+                None,
+            ));
+        };
+        let text = if let Some(index) = args.frame_index {
+            let frame = source
+                .view
+                .frames()
+                .iter()
+                .find(|f| f.frame.index == index)
+                .ok_or_else(|| McpError::invalid_params("Missing or unreadable frame", None))?;
+            Some(source.view.format_events(frame))
+        } else {
+            source.view.format_global_events()
+        };
+        json_ok(&json!({"pseudocode":text}))
     }
 
     #[tool(description = "Close an open Clickteam project session and release its memory mapping.")]
@@ -290,11 +377,11 @@ impl FissionServer {
         &self,
         Parameters(args): Parameters<ProjectIdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let proj = self.get_project(&args.project_id)?;
+        let proj = self.session(&args.project_id)?;
         let frames: Vec<Value> = proj
             .frames()
-            .iter()
-            .map(|f| {
+            .map(|sheet| {
+                let f = sheet.frame();
                 json!({
                     "index": f.index,
                     "handle": f.handle,
@@ -303,8 +390,8 @@ impl FissionServer {
                     "height": f.height,
                     "layer_count": f.layers.len(),
                     "instance_count": f.instances.len(),
-                    "event_count": f.events.events.len(),
-                    "qualifier_count": f.events.qualifiers.len(),
+                    "event_count": sheet.events().events.len(),
+                    "qualifier_count": sheet.events().qualifiers.len(),
                 })
             })
             .collect();
@@ -318,19 +405,16 @@ impl FissionServer {
         &self,
         Parameters(args): Parameters<FrameArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let proj = self.get_project(&args.project_id)?;
-        let frame = proj.frames().get(args.frame_index).ok_or_else(|| {
-            McpError::invalid_params(
-                format!("frame_index {} out of range", args.frame_index),
-                None,
-            )
-        })?;
+        let proj = self.session(&args.project_id)?;
+        let sheet = proj.frame(args.frame_index)?;
+        let frame = sheet.frame();
+
         let needle = args.filter.unwrap_or_default().to_lowercase();
         let matching: Vec<_> = frame
             .instances
             .iter()
             .map(|inst| {
-                let object = proj.object_by_handle(inst.object_info);
+                let object = sheet.object(inst.object_info);
                 (inst, object.map(|o| o.name.as_str()))
             })
             .filter(|(_, name)| {
@@ -365,8 +449,8 @@ impl FissionServer {
             "instance_total": matching.len(),
             "offset": args.offset,
             "instances": instances,
-            "qualifiers": frame.events.qualifiers,
-            "event_count": frame.events.events.len(),
+            "qualifiers": sheet.events().qualifiers,
+            "event_count": sheet.events().events.len(),
         }))
     }
 
@@ -483,16 +567,13 @@ impl FissionServer {
         &self,
         Parameters(args): Parameters<GetEventsArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let proj = self.get_project(&args.project_id)?;
-        let frame = proj.frames().get(args.frame_index).ok_or_else(|| {
-            McpError::invalid_params(
-                format!("frame_index {} out of range", args.frame_index),
-                None,
-            )
-        })?;
-        let total = frame.events.events.len();
+        let proj = self.session(&args.project_id)?;
+        let sheet = proj.frame(args.frame_index)?;
+        let frame = sheet.frame();
+
+        let total = sheet.events().events.len();
         let limit = args.limit.min(200);
-        let slice = frame.events.events.iter().skip(args.offset).take(limit);
+        let slice = sheet.events().events.iter().skip(args.offset).take(limit);
 
         if args.format.eq_ignore_ascii_case("json") {
             let items: Vec<_> = slice.collect();
@@ -506,7 +587,7 @@ impl FissionServer {
         } else {
             let mut text = String::new();
             for ev in slice {
-                text.push_str(&format_event(proj.as_ref(), ev));
+                text.push_str(&sheet.render(ev));
             }
             json_ok(&json!({
                 "frame_index": frame.index,
@@ -526,24 +607,21 @@ impl FissionServer {
         &self,
         Parameters(args): Parameters<SearchEventsArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let proj = self.get_project(&args.project_id)?;
+        let proj = self.session(&args.project_id)?;
         let needle = args.query.to_ascii_lowercase();
         let limit = args.limit.min(200);
         let mut matches = Vec::new();
 
-        let frames_iter: Box<dyn Iterator<Item = &fission_core::ast::Frame>> =
-            if let Some(fi) = args.frame_index {
-                let f = proj.frames().get(fi).ok_or_else(|| {
-                    McpError::invalid_params(format!("frame_index {fi} out of range"), None)
-                })?;
-                Box::new(std::iter::once(f))
-            } else {
-                Box::new(proj.frames().iter())
-            };
-
-        'outer: for frame in frames_iter {
-            for ev in &frame.events.events {
-                let rendered = format_event(proj.as_ref(), ev);
+        if let Some(index) = args.frame_index {
+            proj.frame(index)?;
+        }
+        'outer: for sheet in proj
+            .frames()
+            .filter(|s| args.frame_index.is_none_or(|i| i == s.frame().index))
+        {
+            let frame = sheet.frame();
+            for ev in &sheet.events().events {
+                let rendered = sheet.render(ev);
                 if rendered.to_ascii_lowercase().contains(&needle) {
                     matches.push(json!({
                         "frame_index": frame.index,
@@ -910,7 +988,7 @@ impl ServerHandler for FissionServer {
             .with_server_info(Implementation::new("fission-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "Clickteam Fusion 2.5 / 2.5+ reverse-engineering MCP server. \
-                 Call open_project(path) first, then navigate frames, objects, globals, extensions, \
+                 Call open_project(path) first. For .mfa files use list_frames, get_frame, get_events, search_events or get_project_sheet. Games also support objects, globals, extensions, \
                  paginated event sheets, and cross-references. Use extract_packed_binary to hand off \
                  bundled mmfs2.dll or .mfx extension DLLs to Ghidra MCP.",
             )

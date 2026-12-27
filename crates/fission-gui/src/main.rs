@@ -11,6 +11,7 @@ mod icons;
 mod images;
 mod jobs;
 mod look;
+mod mfa;
 mod notice;
 mod place;
 mod sheet;

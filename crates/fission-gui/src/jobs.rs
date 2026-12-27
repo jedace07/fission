@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use fission_core::Project;
 use fission_core::format::format_frame_events;
+use fission_mfa::view::SourceProject;
 
 use crate::command::Export;
 
@@ -16,6 +17,7 @@ use crate::command::Export;
 pub enum Outcome {
     /// The user picked a file to open.
     Chosen(PathBuf),
+    Source(PathBuf, Box<SourceProject>),
     Opened {
         project: Box<Project>,
         path: PathBuf,
@@ -86,8 +88,8 @@ impl Jobs {
     pub fn choose_file(&self) {
         self.run(|| {
             rfd::FileDialog::new()
-                .set_title("Open a Clickteam Fusion game")
-                .add_filter("Clickteam Fusion games", &["exe", "dat", "ccn"])
+                .set_title("Open a Clickteam Fusion file")
+                .add_filter("Clickteam Fusion files", &["exe", "dat", "ccn", "mfa"])
                 .add_filter("All files", &["*"])
                 .pick_file()
                 .map(Outcome::Chosen)
@@ -96,6 +98,14 @@ impl Jobs {
 
     pub fn open(&self, path: PathBuf) {
         self.run(move || {
+            if SourceProject::matches(&path) {
+                return Some(match SourceProject::open(&path) {
+                    Ok(source) => Outcome::Source(path, Box::new(source)),
+                    Err(error) => {
+                        Outcome::Failed(format!("Couldn't open {}: {error}", name(&path)))
+                    }
+                });
+            }
             let start = Instant::now();
             Some(match Project::open(&path) {
                 Ok(project) => Outcome::Opened {

@@ -21,6 +21,32 @@ use crate::{FrameEntry, Mfa};
 /// Marks an object number as a qualifier, the way compiled games do.
 const QUALIFIER: u16 = 0x8000;
 
+/// Metadata and readable sheets for a desktop or server session.
+pub struct SourceProject {
+    pub name: String,
+    pub build: u32,
+    pub frame_count: usize,
+    pub view: ProjectView,
+}
+
+impl SourceProject {
+    #[must_use]
+    pub fn matches(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mfa"))
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let mfa = Mfa::open(path)?;
+        Ok(Self {
+            name: mfa.header.name.to_string(),
+            build: mfa.header.build,
+            frame_count: mfa.frames.len(),
+            view: ProjectView::new(&mfa, None)?,
+        })
+    }
+}
+
 /// A project with its event sheets decoded.
 #[derive(Debug)]
 pub struct ProjectView {
@@ -133,6 +159,16 @@ impl ProjectView {
     #[must_use]
     pub fn frames(&self) -> &[FrameView] {
         &self.frames
+    }
+
+    /// Resolves names in a frame's event sheet.
+    #[must_use]
+    pub fn names<'a>(&'a self, frame: &'a FrameView) -> impl Names + 'a {
+        SheetNames {
+            project: self,
+            objects: &frame.objects,
+            sheet: &frame.sheet,
+        }
     }
 
     /// Decompiles the event sheet of `frame` and the behaviors of its objects.

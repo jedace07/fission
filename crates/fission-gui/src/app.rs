@@ -86,6 +86,7 @@ impl Document {
 pub struct App {
     settings: Settings,
     colors: Colors,
+    source: Option<crate::mfa::Reader>,
     document: Option<Document>,
     /// File being opened.
     opening: Option<PathBuf>,
@@ -113,6 +114,7 @@ impl App {
             jobs: Jobs::new(ctx),
             settings,
             colors,
+            source: None,
             document: None,
             opening: None,
             notices: Notices::default(),
@@ -137,6 +139,20 @@ impl App {
         while let Some(outcome) = self.jobs.poll() {
             match outcome {
                 Outcome::Chosen(path) => self.open(path),
+                Outcome::Source(path, source) => {
+                    if self.opening.as_ref() != Some(&path) {
+                        continue;
+                    }
+                    self.opening = None;
+                    self.player.close();
+                    self.settings.remember(&path);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                        "{} — Fission",
+                        source.name
+                    )));
+                    self.document = None;
+                    self.source = Some(crate::mfa::Reader::new(*source));
+                }
                 Outcome::Opened {
                     project,
                     path,
@@ -152,6 +168,7 @@ impl App {
                     let document = Document::new(ctx, *project, &path, took);
                     let title = format!("{} — Fission", document.title);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                    self.source = None;
                     self.document = Some(document);
                 }
                 Outcome::Built(result) => {
@@ -345,6 +362,10 @@ impl App {
     }
 
     fn content(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        if let Some(source) = &mut self.source {
+            source.show(ui);
+            return;
+        }
         let Some(document) = &mut self.document else {
             let frame = egui::Frame::new().fill(self.colors.canvas);
             egui::CentralPanel::default()
@@ -392,7 +413,7 @@ impl App {
                 commands.push(Command::ChooseFile);
             }
             ui.add_space(space::XS);
-            widgets::hint(ui, "or drop an .exe, .dat, or .ccn file here", colors);
+            widgets::hint(ui, "or drop an .exe, .dat, .ccn, or .mfa file here", colors);
 
             if self.settings.recent.is_empty() {
                 return;
@@ -568,7 +589,7 @@ fn drop_hint(ctx: &egui::Context, colors: Colors) {
 #[cfg(test)]
 impl App {
     pub const fn has_document(&self) -> bool {
-        self.document.is_some()
+        self.document.is_some() || self.source.is_some()
     }
 
     /// Whether files, images, and sounds have finished loading.
