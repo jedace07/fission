@@ -39,6 +39,11 @@ impl Default for Objects {
 impl Objects {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let project = cx.project;
+        if cx.place.object.is_none()
+            && let Some(first) = project.objects().first()
+        {
+            cx.place.object = Some(first.handle);
+        }
         super::list_panel(ui, cx, |ui, cx| self.list(ui, cx));
         let Some(object) = cx.place.object.and_then(|h| project.object_by_handle(h)) else {
             super::body(ui, cx, |ui, cx| {
@@ -98,6 +103,10 @@ impl Objects {
                 widgets::matches(&o.name, &needle) || widgets::matches(&o.type_name, &needle)
             })
             .collect();
+        if shown.is_empty() && !project.objects().is_empty() {
+            widgets::no_matches(ui, &mut self.filter, "objects", colors);
+            return;
+        }
         let selected = cx
             .place
             .object
@@ -113,7 +122,11 @@ impl Objects {
                 let object = shown[i];
                 let subtitle = match &object.visual {
                     Some(ObjectVisual::Active { animations }) if !animations.is_empty() => {
-                        format!("{} · {} anims", object.type_name, animations.len())
+                        format!(
+                            "{} · {}",
+                            object.type_name,
+                            widgets::counted(animations.len(), "anim")
+                        )
                     }
                     _ => object.type_name.clone(),
                 };

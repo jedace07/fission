@@ -302,8 +302,12 @@ fn opens_project_sheets() {
     window.get_by_label("Opening");
     window.get_by_label("Global events").click();
     window.run_steps(4);
-    window.get_by_label("No global events.");
-    assert!(window.query_by_label("Save as project").is_none());
+    window.get_by_label("No global events");
+    assert!(
+        window
+            .query_by_label("Save as .mfa (experimental)")
+            .is_none()
+    );
 }
 
 #[test]
@@ -325,7 +329,7 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     settle(&mut window);
     // Cancel from the button, then try a protected path with the shortcut.
     window.state_mut().set_project_picker(|_| None);
-    window.get_by_label("Save as project").click();
+    window.get_by_label("Save as .mfa (experimental)").click();
     settle(&mut window);
     assert!(window.query_by_label("Copy notes").is_none());
     window
@@ -350,6 +354,14 @@ fn overview_offers_project_saving_and_protects_both_inputs() {
     window.key_press(Key::Escape);
     window.run_steps(4);
     assert!(window.query_by_label("Fit to window").is_none());
+    // Closing the file returns to the welcome screen.
+    window.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    window.run_steps(4);
+    assert!(!window.state().has_document());
+    window.get_by_label("Open file");
+    let ctx = window.ctx.clone();
+    window.state_mut().send(&ctx, Command::Open(exe.clone()));
+    settle(&mut window);
     let project = window.state().project().unwrap();
     for path in [&exe, &dat] {
         let error = fission_mfa::reconstruct::reconstruct_to_file(project, path).unwrap_err();
@@ -371,7 +383,7 @@ fn saves_and_reopens_project() {
     window
         .state_mut()
         .set_project_picker(move |_| Some(file.clone()));
-    window.get_by_label("Save as project").click();
+    window.get_by_label("Save as .mfa (experimental)").click();
     settle(&mut window);
     window.get_by_label_contains("Saved ");
     window.get_by_label("Copy notes");

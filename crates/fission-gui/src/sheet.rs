@@ -387,7 +387,7 @@ impl Sheet {
                             response.widget_info(|| {
                                 WidgetInfo::labeled(egui::Role::Button, true, title)
                             });
-                            if response.clicked() {
+                            if widgets::activated(ui, &response) {
                                 toggled = Some(placed.block);
                             }
                         }
@@ -408,7 +408,7 @@ impl Sheet {
                                 let label = format!("Event {}", block.event);
                                 WidgetInfo::selected(egui::Role::ListItem, true, active, label)
                             });
-                            if response.clicked() || response.secondary_clicked() {
+                            if widgets::activated(ui, &response) || response.secondary_clicked() {
                                 chosen = Some(key);
                             }
                             response.context_menu(|ui| context_menu(ui, key));
@@ -600,12 +600,17 @@ fn paint_event(
 ) {
     let painter = ui.painter();
     let mut y = rect.top() + PADDING;
+    let gutter_color = if colors.dark {
+        colors.muted.gamma_multiply(0.85)
+    } else {
+        colors.muted
+    };
     painter.text(
         pos2(rect.left() + GUTTER - 14.0, y + LINE / 2.0),
         Align2::RIGHT_CENTER,
         number.to_string(),
         FontId::monospace(text::CAPTION),
-        colors.muted.gamma_multiply(0.8),
+        gutter_color,
     );
     let left = rect.left() + GUTTER;
     if let Some(caption) = caption {
@@ -619,11 +624,16 @@ fn paint_event(
         y += LINE;
     }
 
+    let and_color = if colors.dark {
+        colors.condition.gamma_multiply(0.85)
+    } else {
+        colors.condition
+    };
     let mut after_separator = true;
     for line in lines {
         let (keyword, color) = match line.kind {
             LineKind::Condition if after_separator => ("IF", colors.condition),
-            LineKind::Condition => ("AND", colors.condition.gamma_multiply(0.7)),
+            LineKind::Condition => ("AND", and_color),
             LineKind::Separator => ("", colors.muted),
             LineKind::Action => ("DO", colors.action),
         };

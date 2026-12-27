@@ -60,13 +60,17 @@ pub fn badge(ui: &mut Ui, label: &str, colors: Colors) {
 
 /// A pill that stands out from the plain ones.
 pub fn accent_badge(ui: &mut Ui, label: &str, colors: Colors) {
-    let fill = theme::mix(colors.panel, colors.accent, 0.2);
-    pill(
-        ui,
-        label,
-        fill,
-        theme::mix(colors.accent, colors.text, 0.35),
+    let fill = theme::mix(
+        colors.panel,
+        colors.accent,
+        if colors.dark { 0.16 } else { 0.18 },
     );
+    let fg = theme::mix(
+        colors.accent,
+        colors.text,
+        if colors.dark { 0.72 } else { 0.35 },
+    );
+    pill(ui, label, fill, fg);
 }
 
 fn pill(ui: &mut Ui, label: &str, fill: Color32, color: Color32) {
@@ -168,6 +172,43 @@ pub fn filter_field(
     response
 }
 
+/// Whether a custom `Sense::click()` widget was clicked or activated via Enter/Space while focused.
+pub fn activated(ui: &Ui, response: &Response) -> bool {
+    response.clicked()
+        || (response.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)))
+}
+
+/// Centered zero-match state for filtered lists, with a one-click reset button.
+pub fn no_matches(ui: &mut Ui, filter: &mut String, noun: &str, colors: Colors) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(space::XL);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+        icons::paint(
+            ui.painter(),
+            Icon::Search,
+            rect.center(),
+            28.0,
+            colors.muted.gamma_multiply(0.75),
+        );
+        ui.add_space(space::XS);
+        ui.label(RichText::new("No matches").size(text::BODY));
+        let query = filter.trim();
+        let detail = if query.is_empty() {
+            format!("No {noun} match this filter.")
+        } else {
+            format!("No {noun} match \"{query}\".")
+        };
+        ui.scope(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            hint(ui, &detail, colors);
+        });
+        ui.add_space(space::SM);
+        if ui.button("Clear filter").clicked() {
+            filter.clear();
+        }
+    });
+}
 /// Whether `text` contains `needle`, which must already be lowercase.
 pub fn matches(text: &str, needle: &str) -> bool {
     if needle.is_empty() {
@@ -276,7 +317,7 @@ pub fn list<'a>(
                 );
                 let content = row(index);
                 paint_row(ui, &response, &content, current == Some(index), colors);
-                if response.clicked() {
+                if activated(ui, &response) {
                     outcome.selected = Some(index);
                 }
                 if response.double_clicked() {
@@ -299,7 +340,11 @@ pub fn paint_row(ui: &Ui, response: &Response, row: &Row<'_>, active: bool, colo
         painter.rect_filled(
             rect,
             radius::CONTROL,
-            theme::mix(colors.panel, colors.accent, 0.24),
+            theme::mix(
+                colors.panel,
+                colors.accent,
+                if colors.dark { 0.18 } else { 0.24 },
+            ),
         );
     } else if response.hovered() {
         painter.rect_filled(
@@ -320,7 +365,8 @@ pub fn paint_row(ui: &Ui, response: &Response, row: &Row<'_>, active: bool, colo
     let color = match (active, row.dimmed) {
         (true, _) => colors.text,
         (false, false) => theme::mix(colors.muted, colors.text, 0.6),
-        (false, true) => colors.muted.gamma_multiply(0.75),
+        (false, true) if colors.dark => colors.muted.gamma_multiply(0.82),
+        (false, true) => colors.muted,
     };
     let mut left = rect.left() + 10.0;
     if let Some(icon) = row.icon {

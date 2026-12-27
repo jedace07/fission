@@ -29,6 +29,8 @@ pub enum Command {
     PlaySound(usize),
     TogglePlayback,
     SaveProject,
+    CloseProject,
+    ToggleSidebar,
     ToggleShortcuts,
     Quit,
 }
@@ -204,6 +206,13 @@ pub const SAVE_PROJECT: Action = Action::global(
     &[ctrl_shift(Key::S)],
 );
 pub const OPEN: Action = Action::global("Open file", Command::ChooseFile, &[ctrl(Key::O)]);
+pub const CLOSE_PROJECT: Action =
+    Action::global("Close file", Command::CloseProject, &[ctrl(Key::W)]);
+pub const TOGGLE_SIDEBAR: Action = Action::global(
+    "Toggle sidebar",
+    Command::ToggleSidebar,
+    &[ctrl(Key::Backslash)],
+);
 pub const BACK: Action = Action::global("Back", Command::Back, &[alt(Key::ArrowLeft)]);
 pub const FORWARD: Action = Action::global("Forward", Command::Forward, &[alt(Key::ArrowRight)]);
 pub const SHORTCUTS: Action = Action::global(
@@ -275,7 +284,17 @@ const DESELECT: Action = Action::view(
 pub const GROUPS: [(&str, &[Action]); 4] = [
     (
         "Application",
-        &[OPEN, SAVE_PROJECT, BACK, FORWARD, PLAYBACK, SHORTCUTS, QUIT],
+        &[
+            OPEN,
+            CLOSE_PROJECT,
+            SAVE_PROJECT,
+            TOGGLE_SIDEBAR,
+            BACK,
+            FORWARD,
+            PLAYBACK,
+            SHORTCUTS,
+            QUIT,
+        ],
     ),
     (
         "Selection",
@@ -318,8 +337,8 @@ pub fn read_keyboard(ctx: &egui::Context, modal_open: bool) -> (Vec<Command>, Vi
         }
     }
     if !modal_open {
-        for (section, key) in Section::ALL.into_iter().zip(Section::KEYS) {
-            if ctx.input_mut(|i| i.consume_shortcut(&ctrl(key))) {
+        for section in Section::ALL {
+            if ctx.input_mut(|i| i.consume_shortcut(&ctrl(section.key()))) {
                 commands.push(Command::Section(section));
             }
         }

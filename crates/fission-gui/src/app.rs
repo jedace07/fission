@@ -30,6 +30,7 @@ use crate::widgets::{self, Row};
 struct Settings {
     theme: ThemeKind,
     volume: f32,
+    sidebar_collapsed: bool,
     /// Most recently opened files, latest first.
     recent: Vec<PathBuf>,
 }
@@ -39,6 +40,7 @@ impl Default for Settings {
         Self {
             theme: ThemeKind::System,
             volume: 0.7,
+            sidebar_collapsed: false,
             recent: Vec::new(),
         }
     }
@@ -125,6 +127,8 @@ pub struct App {
     player: Player,
     notices: Notices,
     building: bool,
+    /// Active export count and status label for background saves/bulk exports.
+    exporting: (usize, Option<&'static str>),
     modal: Modal,
 }
 
@@ -147,6 +151,7 @@ impl App {
             opening: None,
             notices: Notices::default(),
             building: false,
+            exporting: (0, None),
             modal: Modal::None,
         };
         if let Some(path) = path {
@@ -232,24 +237,51 @@ impl App {
                         }
                     }
                 }
+                Outcome::ExportStarted(label) => {
+                    self.exporting.0 += 1;
+                    self.exporting.1 = Some(label);
+                }
                 Outcome::Saved(path) => {
+                    self.finish_export();
                     self.notices.info(format!("Saved {}", jobs::name(&path)));
                 }
                 Outcome::Exported(message) => {
+                    self.finish_export();
                     self.notices.info(message);
                 }
-                Outcome::OpenFailed { id, path, error } => {
+                Outcome::OpenFailed {
+                    id,
+                    path,
+                    error,
+                    not_found,
+                } => {
                     if self
                         .opening
                         .as_ref()
                         .is_some_and(|(open_id, _)| *open_id == id)
                     {
                         self.opening = None;
-                        self.notices
-                            .error(format!("Couldn't open {}: {error}", jobs::name(&path)));
+                        let hint = if not_found {
+                            let removed = self.settings.recent.iter().any(|p| p == &path);
+                            self.settings.recent.retain(|p| p != &path);
+                            if removed {
+                                "The file no longer exists and was removed from Recent."
+                            } else {
+                                "Check that the file path exists."
+                            }
+                        } else {
+                            "Check that it's a valid Fusion 2.5/2.5+ file and any paired .dat is beside it."
+                        };
+                        self.notices.error(format!(
+                            "Couldn't open {}: {error} {hint}",
+                            jobs::name(&path)
+                        ));
                     }
                 }
-                Outcome::Failed(message) => self.notices.error(message),
+                Outcome::Failed(message) => {
+                    self.finish_export();
+                    self.notices.error(message);
+                }
             }
         }
         if let Some(error) = self.player.poll() {
@@ -257,6 +289,13 @@ impl App {
         }
         if let Some(document) = self.workspace.document_mut() {
             document.images.poll();
+        }
+    }
+
+    fn finish_export(&mut self) {
+        self.exporting.0 = self.exporting.0.saturating_sub(1);
+        if self.exporting.0 == 0 {
+            self.exporting.1 = None;
         }
     }
 
@@ -269,6 +308,17 @@ impl App {
                     self.building = true;
                     self.jobs.save_project(Arc::clone(&doc.project));
                 }
+            }
+            Command::CloseProject => {
+                if !matches!(self.workspace, Workspace::Empty) {
+                    self.player.close();
+                    self.modal = Modal::None;
+                    self.workspace = Workspace::Empty;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("Fission".into()));
+                }
+            }
+            Command::ToggleSidebar => {
+                self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
             }
             Command::ChooseFile => self.jobs.choose_file(),
             Command::Open(path) => self.open(path),
@@ -323,8 +373,16 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.theme_menu(ui);
                     command::SHORTCUTS.button(ui, Icon::Keyboard, commands);
+                    if !matches!(self.workspace, Workspace::Empty) {
+                        command::CLOSE_PROJECT.button(ui, Icon::Close, commands);
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         command::OPEN.button(ui, Icon::Open, commands);
+                        if !self.settings.recent.is_empty()
+                            && !matches!(self.workspace, Workspace::Empty)
+                        {
+                            self.recent_menu(ui, commands);
+                        }
                         let history = self.workspace.document().map(|d| &d.history);
                         ui.add_enabled_ui(history.is_some_and(History::can_go_back), |ui| {
                             command::BACK.button(ui, Icon::Back, commands);
@@ -356,6 +414,22 @@ impl App {
             });
     }
 
+    fn recent_menu(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        ui.menu_button("Recent", |ui| {
+            for path in &self.settings.recent {
+                let label = jobs::name(path);
+                if ui
+                    .button(&label)
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    commands.push(Command::Open(path.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+
     fn theme_menu(&mut self, ui: &mut Ui) {
         let button = icons::button(ui, Icon::Theme, "Theme", false);
         egui::Popup::menu(&button).show(|ui| {
@@ -378,9 +452,11 @@ impl App {
     }
 
     fn status_bar(&self, ui: &mut Ui) {
+        let busy = self.opening.is_some() || self.building || self.exporting.0 > 0;
         let status = match (&self.opening, &self.workspace) {
             (Some((_, path)), _) => format!("Opening {}…", jobs::name(path)),
             (None, _) if self.building => "Saving project…".to_owned(),
+            (None, _) if let Some(label) = self.exporting.1 => label.to_owned(),
             (None, Workspace::Compiled(document)) => document.status.clone(),
             (None, Workspace::Source(reader)) => reader.status().to_owned(),
             (None, Workspace::Empty) => return,
@@ -390,7 +466,7 @@ impl App {
             .frame(self.bar(margin::STATUS_BAR))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if self.opening.is_some() || self.building {
+                    if busy {
                         ui.add(egui::Spinner::new().size(size::SMALL_ICON));
                     }
                     let label = RichText::new(status)
@@ -406,31 +482,72 @@ impl App {
             return;
         };
         let current = document.history.current.section;
+        let collapsed = self.settings.sidebar_collapsed;
+        let width = if collapsed {
+            size::SIDEBAR_COLLAPSED
+        } else {
+            size::SIDEBAR
+        };
         egui::Panel::left("navigation")
-            .exact_size(size::SIDEBAR)
+            .exact_size(width)
             .resizable(false)
             .frame(self.bar(margin::SIDEBAR))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for section in Section::ALL {
-                    // Groups the project's structure, its assets, and the analysis tools.
-                    match section {
-                        Section::Images | Section::References => {
-                            ui.add_space(space::LG);
+                    if let Some(heading) = section.group_heading() {
+                        if section != Section::Overview {
+                            ui.add_space(space::MD);
                         }
-                        _ => {}
+                        if !collapsed {
+                            ui.horizontal(|ui| {
+                                ui.add_space(space::SM);
+                                widgets::caption(ui, heading, self.colors);
+                            });
+                            ui.add_space(2.0);
+                        }
                     }
-                    let size = vec2(ui.available_width(), size::CONTROL);
-                    let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
-                    let count = count_of(&document.project, section)
-                        .map(widgets::count)
-                        .unwrap_or_default();
-                    let row = Row::new(section.label(), count).icon(section.icon());
-                    widgets::paint_row(ui, &response, &row, section == current, self.colors);
-                    if response.clicked() {
-                        commands.push(Command::Section(section));
+                    let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        section.key(),
+                    ));
+                    let count = count_of(&document.project, section).map(widgets::count);
+                    if collapsed {
+                        let tip = match &count {
+                            Some(n) => format!("{} ({n}) · {shortcut}", section.label()),
+                            None => format!("{} · {shortcut}", section.label()),
+                        };
+                        let response = icons::button(ui, section.icon(), &tip, section == current);
+                        if widgets::activated(ui, &response) {
+                            commands.push(Command::Section(section));
+                        }
+                    } else {
+                        let size = vec2(ui.available_width(), size::CONTROL);
+                        let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                        let row = Row::new(section.label(), count.unwrap_or_default())
+                            .icon(section.icon());
+                        widgets::paint_row(ui, &response, &row, section == current, self.colors);
+                        let activated = widgets::activated(ui, &response);
+                        response.on_hover_text(format!("{} · {shortcut}", section.label()));
+                        if activated {
+                            commands.push(Command::Section(section));
+                        }
                     }
                 }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    let (icon, label) = if collapsed {
+                        (Icon::Right, "Expand sidebar")
+                    } else {
+                        (Icon::Back, "Collapse sidebar")
+                    };
+                    let tip = format!(
+                        "{label} · {}",
+                        command::TOGGLE_SIDEBAR.shortcut_text(ui.ctx())
+                    );
+                    if icons::button(ui, icon, &tip, false).clicked() {
+                        commands.push(Command::ToggleSidebar);
+                    }
+                });
             });
     }
 
@@ -449,6 +566,7 @@ impl App {
             Workspace::Compiled(document) => {
                 let mut cx = Cx {
                     building: self.building,
+                    exporting: self.exporting.0 > 0,
                     project: &document.project,
                     usage: &document.usage,
                     images: &mut document.images,
@@ -482,7 +600,12 @@ impl App {
             ui.add_space(space::XL);
 
             let open = egui::Button::new("Open file")
-                .fill(theme::mix(colors.panel, colors.accent, 0.3))
+                .fill(theme::mix(
+                    colors.panel,
+                    colors.accent,
+                    if colors.dark { 0.20 } else { 0.28 },
+                ))
+                .stroke(Stroke::new(1.0, colors.accent.gamma_multiply(0.65)))
                 .min_size(vec2(148.0, size::CONTROL + 4.0));
             let shortcut = command::OPEN.shortcut_text(ui.ctx());
             if ui.add(open).on_hover_text(shortcut).clicked() {
@@ -503,7 +626,7 @@ impl App {
                     let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
                     let row = Row::new(jobs::name(path), "").icon(Icon::Window);
                     widgets::paint_row(ui, &response, &row, false, colors);
-                    if response.clicked() {
+                    if widgets::activated(ui, &response) {
                         commands.push(Command::Open(path.clone()));
                     }
                     response.on_hover_text(path.display().to_string());
@@ -538,7 +661,8 @@ impl App {
                                         shortcut_group(&mut columns[i % 2], title, actions, colors);
                                     }
                                 });
-                                let sections = "Ctrl+1 to Ctrl+0 open the sections in the sidebar.";
+                                mouse_tips(ui, colors);
+                                let sections = "Ctrl+1 to Ctrl+0 open the first 10 sidebar sections; Ctrl+B opens Chunks.";
                                 widgets::hint(ui, sections, colors);
                                 false
                             }
@@ -590,6 +714,28 @@ fn shortcut_group(ui: &mut Ui, title: &str, actions: &[command::Action], colors:
         });
     }
     ui.add_space(space::LG);
+}
+
+fn mouse_tips(ui: &mut Ui, colors: Colors) {
+    widgets::caption(ui, "Mouse & canvas", colors);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for (action, gesture) in [
+        (
+            "Open object / play sound / inspect frame image",
+            "Double-click",
+        ),
+        ("Cycle overlapping objects on frame canvas", "Click again"),
+        ("Jump to object or copy event", "Right-click"),
+        ("Pan and zoom canvas or sprite stage", "Drag / Scroll"),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(action).size(text::LABEL));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::badge(ui, gesture, colors);
+            });
+        });
+    }
+    ui.add_space(space::MD);
 }
 
 fn count_of(project: &Project, section: Section) -> Option<usize> {
@@ -698,7 +844,7 @@ impl App {
             .document()
             .is_some_and(|d| d.images.is_busy());
         let decoding = self.player.name().is_some() && self.player.clip().is_none();
-        self.opening.is_none() && !self.building && !loading && !decoding
+        self.opening.is_none() && !self.building && self.exporting.0 == 0 && !loading && !decoding
     }
 
     pub fn project(&self) -> Option<&Arc<Project>> {

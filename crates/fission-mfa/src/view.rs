@@ -207,6 +207,32 @@ impl ProjectView {
         }
     }
 
+    /// Resolves names in an object behavior's event sheet.
+    #[must_use]
+    pub fn behavior_names<'a>(
+        &'a self,
+        frame: &'a FrameView,
+        sheet: &'a SheetView,
+    ) -> impl Names + 'a {
+        SheetNames {
+            project: self,
+            objects: &frame.objects,
+            meta: &sheet.meta,
+        }
+    }
+
+    /// Decompiles a single behavior event sheet.
+    #[must_use]
+    pub fn format_behavior(&self, frame: &FrameView, behavior: &BehaviorView) -> String {
+        let owner = frame.object(behavior.object);
+        let title = format!(
+            "Behavior {:?} of {:?}",
+            behavior.name,
+            owner.map_or("", |o| o.name.as_str())
+        );
+        self.format_block(&title, &frame.objects, &behavior.sheet)
+    }
+
     /// Decompiles the event sheet of `frame` and the behaviors of its objects.
     #[must_use]
     pub fn format_events(&self, frame: &FrameView) -> String {

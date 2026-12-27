@@ -68,7 +68,6 @@ icons! {
     StepBack => "step-back",
     StepForward => "step-forward",
     Loop => "repeat",
-    Save => "download",
     Copy => "copy",
     Keyboard => "keyboard",
     Theme => "palette",

@@ -279,8 +279,21 @@ impl Canvas {
         let stroke = Stroke::new(1.0, cx.colors.accent.gamma_multiply(0.7));
         painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Outside);
 
+        let name = instance_name(cx.project, frame, target);
+        let label_text = if under_pointer.len() > 1 {
+            let pos = under_pointer
+                .iter()
+                .position(|&i| i == target)
+                .map_or(1, |p| p + 1);
+            format!(
+                "{name} ({pos}/{} · click to cycle · right-click)",
+                under_pointer.len()
+            )
+        } else {
+            name.to_owned()
+        };
         let galley = painter.layout_no_wrap(
-            instance_name(cx.project, frame, target).to_owned(),
+            label_text,
             FontId::proportional(text::SMALL),
             cx.colors.text,
         );

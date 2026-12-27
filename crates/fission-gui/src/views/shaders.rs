@@ -15,6 +15,11 @@ use crate::widgets::{self, Row};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let shaders = cx.project.shaders();
+    if cx.place.shader.is_none()
+        && let Some(first) = shaders.first()
+    {
+        cx.place.shader = Some(first.index);
+    }
     super::list_panel(ui, cx, |ui, cx| {
         widgets::caption(ui, &format!("Shaders ({})", shaders.len()), cx.colors);
         let selected = cx
@@ -75,12 +80,12 @@ fn header(ui: &mut Ui, cx: &mut Cx<'_>, shader: &ShaderEntry) {
             }
         },
         |ui, cx| {
-            if super::requested(ui, cx, Icon::Save, &command::EXPORT, ViewCommand::Export) {
+            if super::header_action(ui, cx, "Export", &command::EXPORT, ViewCommand::Export) {
                 cx.commands
                     .push(Command::Export(Export::Shader(shader.index)));
             }
             if let Some(source) = &shader.source
-                && super::requested(ui, cx, Icon::Copy, &command::COPY, ViewCommand::Copy)
+                && super::header_action(ui, cx, "Copy", &command::COPY, ViewCommand::Copy)
             {
                 super::copy(cx, source.clone(), "shader source");
             }

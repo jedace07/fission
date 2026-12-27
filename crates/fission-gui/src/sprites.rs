@@ -156,8 +156,8 @@ impl SpriteViewer {
         Some((seq_idx, dir_idx, image))
     }
 
-    /// Renders an `"Export"` dropdown button for the currently selected animation, plus `Ctrl+S`
-    /// shortcut for animated GIF export.
+    /// Renders a primary `"Export GIF…"` button (`Ctrl+S`) and an `"Export ▾"` menu for additional
+    /// formats (sprite sheet, PNG frames, current frame, or all animations of this object).
     pub fn export_menu(&self, ui: &mut Ui, cx: &mut Cx<'_>, object: u16, animations: &[Animation]) {
         let Some((sequence, direction, current_image)) =
             self.selection(cx.project, object, animations)
@@ -172,16 +172,7 @@ impl SpriteViewer {
             }));
         }
         ui.menu_button("Export ▾", |ui| {
-            let gif_tip = command::EXPORT.shortcut_text(ui.ctx());
-            if ui.button("Export as GIF…").on_hover_text(gif_tip).clicked() {
-                cx.commands.push(Command::Export(Export::AnimationGif {
-                    object,
-                    sequence,
-                    direction,
-                }));
-                ui.close();
-            }
-            if ui.button("Export sprite sheet (PNG)…").clicked() {
+            if ui.button("Sprite sheet (PNG)…").clicked() {
                 cx.commands.push(Command::Export(Export::AnimationSheet {
                     object,
                     sequence,
@@ -189,7 +180,10 @@ impl SpriteViewer {
                 }));
                 ui.close();
             }
-            if ui.button("Export frames (PNGs)…").clicked() {
+            if ui
+                .add_enabled(!cx.exporting, egui::Button::new("Frames (PNGs)…"))
+                .clicked()
+            {
                 cx.commands.push(Command::Export(Export::AnimationFrames {
                     object,
                     sequence,
@@ -198,14 +192,17 @@ impl SpriteViewer {
                 ui.close();
             }
             if let Some(image) = current_image
-                && ui.button("Export current frame (PNG)…").clicked()
+                && ui.button("Current frame (PNG)…").clicked()
             {
                 cx.commands.push(Command::Export(Export::Image(image)));
                 ui.close();
             }
             ui.separator();
             if ui
-                .button("Export all animations of object (GIFs)…")
+                .add_enabled(
+                    !cx.exporting,
+                    egui::Button::new("All animations of object (GIFs)…"),
+                )
                 .clicked()
             {
                 cx.commands
@@ -213,6 +210,14 @@ impl SpriteViewer {
                 ui.close();
             }
         });
+        let gif_tip = command::EXPORT.tooltip(ui.ctx());
+        if ui.button("Export GIF…").on_hover_text(gif_tip).clicked() {
+            cx.commands.push(Command::Export(Export::AnimationGif {
+                object,
+                sequence,
+                direction,
+            }));
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, object: u16, animations: &[Animation]) {
@@ -521,6 +526,17 @@ fn direction_dial(
             (3.0, colors.muted)
         };
         painter.circle_filled(point(direction.direction), dot, color);
+    }
+    if response.has_focus() {
+        painter.circle_stroke(center, DIAL / 2.0, Stroke::new(1.5, colors.accent));
+        let count = directions.len();
+        if count > 1 {
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                *selected = (*selected + 1) % count;
+            } else if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                *selected = (*selected + count - 1) % count;
+            }
+        }
     }
     response.widget_info(|| {
         let label = format!("Direction {}", directions[*selected].direction);

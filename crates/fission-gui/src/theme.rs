@@ -94,7 +94,7 @@ fn make_palette(canvas: [u8; 3], panel: [u8; 3], text: [u8; 3], accent: [u8; 3])
         raised: mix(panel, text, 0.065),
         text,
         // Mixing is linear, so dark text on a light panel fades much faster than the reverse.
-        muted: mix(panel, text, if dark { 0.62 } else { 0.86 }),
+        muted: mix(panel, text, if dark { 0.68 } else { 0.86 }),
         border: mix(panel, text, 0.14),
         accent,
         condition: pick([138, 198, 242], [30, 102, 180]),
@@ -175,7 +175,11 @@ pub fn apply(ctx: &egui::Context, colors: Colors) {
     style.visuals.window_corner_radius = CornerRadius::same(radius::WINDOW);
     style.visuals.menu_corner_radius = CornerRadius::same(radius::CARD);
 
-    style.visuals.selection.bg_fill = mix(colors.panel, colors.accent, 0.28);
+    style.visuals.selection.bg_fill = mix(
+        colors.panel,
+        colors.accent,
+        if colors.dark { 0.18 } else { 0.24 },
+    );
     style.visuals.selection.stroke = Stroke::new(1.0, colors.accent);
     style.visuals.hyperlink_color = colors.accent;
     style.visuals.handle_shape = egui::style::HandleShape::Circle;
@@ -197,7 +201,11 @@ pub fn apply(ctx: &egui::Context, colors: Colors) {
 
     style.visuals.widgets.hovered.bg_fill = mix(colors.panel, colors.text, 0.12);
     style.visuals.widgets.hovered.weak_bg_fill = mix(colors.panel, colors.text, 0.12);
-    style.visuals.widgets.active.bg_fill = mix(colors.panel, colors.accent, 0.26);
+    style.visuals.widgets.active.bg_fill = mix(
+        colors.panel,
+        colors.accent,
+        if colors.dark { 0.20 } else { 0.26 },
+    );
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, colors.accent);
 
     if !colors.dark {

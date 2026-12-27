@@ -65,6 +65,7 @@ pub fn show(ui: &mut Ui, player: &mut Player, colors: Colors, commands: &mut Vec
 
 fn volume(ui: &mut Ui, player: &mut Player) {
     const HANDLE: f32 = 18.0;
+    let prev_id = egui::Id::unique("player_prev_volume");
     let mut volume = player.volume();
     ui.scope(|ui| {
         ui.spacing_mut().slider_width = 84.0;
@@ -72,18 +73,28 @@ fn volume(ui: &mut Ui, player: &mut Player) {
         let response = ui.add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false));
         let label = format!("Volume {:.0}%", volume * 100.0);
         if response.changed() {
+            if volume > 0.0 {
+                ui.data_mut(|d| d.insert_temp(prev_id, volume));
+            }
             player.set_volume(volume);
         }
         response.on_hover_text(label);
     });
-    let icon = if volume > 0.0 {
-        Icon::Volume
+    let muted = volume <= 0.0;
+    let (icon, tip) = if muted {
+        (Icon::Muted, "Unmute")
     } else {
-        Icon::Muted
+        (Icon::Volume, "Mute")
     };
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size::ICON), Sense::hover());
-    let color = ui.visuals().text_color();
-    icons::paint(ui.painter(), icon, rect.center(), size::SMALL_ICON, color);
+    if icons::small_button(ui, icon, tip).clicked() {
+        if muted {
+            let restored = ui.data(|d| d.get_temp::<f32>(prev_id)).unwrap_or(0.7);
+            player.set_volume(restored.max(0.05));
+        } else {
+            ui.data_mut(|d| d.insert_temp(prev_id, volume));
+            player.set_volume(0.0);
+        }
+    }
 }
 
 fn time(ui: &mut Ui, player: &Player, colors: Colors) {
@@ -110,13 +121,33 @@ fn waveform(ui: &mut Ui, player: &mut Player, colors: Colors) {
     let Some(clip) = player.clip() else {
         return;
     };
-    let progress = player.elapsed().as_secs_f32() / clip.duration().as_secs_f32().max(0.001);
+    let duration = clip.duration().as_secs_f32().max(0.001);
+    let progress = player.elapsed().as_secs_f32() / duration;
     paint_peaks(ui, rect, &clip.peaks, progress, colors);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, colors.accent),
+            egui::StrokeKind::Inside,
+        );
+        let step = (5.0 / duration).min(0.25);
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            player.seek((progress + step).clamp(0.0, 1.0));
+            ui.ctx().request_repaint();
+        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            player.seek((progress - step).clamp(0.0, 1.0));
+            ui.ctx().request_repaint();
+        }
+    }
 
     if let Some(pointer) = response.hover_pos() {
         let x = pointer.x.clamp(rect.left(), rect.right());
+        let frac = ((x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let stroke = egui::Stroke::new(1.0, colors.muted);
         ui.painter().vline(x, rect.y_range(), stroke);
+        let at = clock(Duration::from_secs_f32(duration * frac));
+        response.clone().on_hover_text(format!("Seek to {at}"));
     }
     if (response.clicked() || response.dragged())
         && let Some(pointer) = response.interact_pointer_pos()

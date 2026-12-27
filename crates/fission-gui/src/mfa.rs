@@ -11,8 +11,8 @@ use eframe::egui::{self, RichText, Sense, Ui, vec2};
 use fission_core::format::format_event;
 use fission_mfa::view::ProjectView;
 
-use crate::command::{Command, ViewCommand, ViewInput};
-use crate::icons::{self, Icon};
+use crate::command::{self, Command, ViewCommand, ViewInput};
+use crate::icons::Icon;
 use crate::jobs;
 use crate::sheet::Sheet;
 use crate::style::{margin, size, space, text};
@@ -24,6 +24,7 @@ enum Page {
     #[default]
     Globals,
     Frame(usize),
+    Behavior(usize, usize),
 }
 
 pub struct Reader {
@@ -89,6 +90,14 @@ impl Reader {
                 let names = self.source.names(frame);
                 Sheet::of_sheet(&names, frame.frame.index, &frame.frame.events)
             }),
+            Page::Behavior(frame_index, behavior_index) => {
+                self.source.frames().get(frame_index).and_then(|frame| {
+                    let behavior = frame.behaviors.get(behavior_index)?;
+                    let sheet = behavior.sheet.as_ref().ok()?;
+                    let names = self.source.behavior_names(frame, sheet);
+                    Some(Sheet::of_sheet(&names, frame.frame.index, &sheet.events))
+                })
+            }
         };
     }
 
@@ -103,6 +112,15 @@ impl Reader {
                 .frames()
                 .get(index)
                 .map(|frame| self.source.format_events(frame))
+                .unwrap_or_default(),
+            Page::Behavior(frame_index, behavior_index) => self
+                .source
+                .frames()
+                .get(frame_index)
+                .and_then(|frame| {
+                    let behavior = frame.behaviors.get(behavior_index)?;
+                    Some(self.source.format_behavior(frame, behavior))
+                })
                 .unwrap_or_default(),
         }
     }
@@ -157,7 +175,7 @@ impl Reader {
                             .icon(Icon::Events)
                             .dimmed(self.source.global_events().is_none());
                         widgets::paint_row(ui, &response, &row, self.page == Page::Globals, colors);
-                        if response.clicked() {
+                        if widgets::activated(ui, &response) {
                             next = Some(Page::Globals);
                         }
 
@@ -176,8 +194,31 @@ impl Reader {
                                 self.page == Page::Frame(i),
                                 colors,
                             );
-                            if response.clicked() {
+                            if widgets::activated(ui, &response) {
                                 next = Some(Page::Frame(i));
+                            }
+                            for (b_idx, behavior) in f.behaviors.iter().enumerate() {
+                                let owner = f
+                                    .object(behavior.object)
+                                    .map_or("Object", |o| o.name.as_str());
+                                let b_label = format!("    {owner} · {}", behavior.name);
+                                let b_detail = match &behavior.sheet {
+                                    Ok(sheet) => widgets::count(sheet.events.events.len()),
+                                    Err(_) => "unreadable".into(),
+                                };
+                                let (_, response) =
+                                    ui.allocate_exact_size(row_size, Sense::click());
+                                let row = Row::new(b_label, b_detail).icon(Icon::Events);
+                                widgets::paint_row(
+                                    ui,
+                                    &response,
+                                    &row,
+                                    self.page == Page::Behavior(i, b_idx),
+                                    colors,
+                                );
+                                if widgets::activated(ui, &response) {
+                                    next = Some(Page::Behavior(i, b_idx));
+                                }
                             }
                         }
                     });
@@ -206,7 +247,8 @@ impl Reader {
             )
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let clicked = icons::button(ui, Icon::Copy, "Copy sheet", false).clicked();
+                    let tip = command::COPY.tooltip(ui.ctx());
+                    let clicked = ui.button("Copy sheet").on_hover_text(tip).clicked();
                     if clicked || input.take(ViewCommand::Copy) {
                         commands.push(Command::Copy {
                             text: self.copy_text(),
@@ -234,6 +276,20 @@ impl Reader {
                                     let behaviors = widgets::counted(f.behaviors.len(), "behavior");
                                     widgets::badge(ui, &behaviors, colors);
                                 }
+                            }
+                            Page::Behavior(frame_index, behavior_index) => {
+                                let Some(f) = self.source.frames().get(frame_index) else {
+                                    return;
+                                };
+                                let Some(b) = f.behaviors.get(behavior_index) else {
+                                    return;
+                                };
+                                let owner =
+                                    f.object(b.object).map_or("Object", |o| o.name.as_str());
+                                let title = RichText::new(&b.name).size(text::TITLE);
+                                ui.add(egui::Label::new(title).truncate());
+                                widgets::badge(ui, owner, colors);
+                                widgets::badge(ui, &f.frame.name, colors);
                             }
                         },
                     );
@@ -264,8 +320,8 @@ impl Reader {
                             widgets::empty_state(
                                 ui,
                                 Icon::Events,
-                                "No global events.",
-                                "This project has no global events.",
+                                "No global events",
+                                "This project does not include a global event sheet.",
                                 colors,
                             );
                         }
@@ -282,8 +338,8 @@ impl Reader {
                             widgets::empty_state(
                                 ui,
                                 Icon::Events,
-                                "No global events.",
-                                "This project has no global events.",
+                                "No global events",
+                                "The global event sheet is empty.",
                                 colors,
                             );
                         }
@@ -320,7 +376,7 @@ impl Reader {
                             widgets::empty_state(
                                 ui,
                                 Icon::Events,
-                                "Nothing happens here",
+                                "No events",
                                 "This frame has no events.",
                                 colors,
                             );
@@ -348,6 +404,58 @@ impl Reader {
                                 }
                             },
                         );
+                    }
+                    Page::Behavior(frame_index, behavior_index) => {
+                        let Some(frame) = self.source.frames().get(frame_index) else {
+                            return;
+                        };
+                        let Some(behavior) = frame.behaviors.get(behavior_index) else {
+                            return;
+                        };
+                        match &behavior.sheet {
+                            Err(err) => {
+                                widgets::empty_state(
+                                    ui,
+                                    Icon::Alert,
+                                    "Unreadable behavior events",
+                                    &err.to_string(),
+                                    colors,
+                                );
+                            }
+                            Ok(sheet_view) if sheet_view.events.events.is_empty() => {
+                                widgets::empty_state(
+                                    ui,
+                                    Icon::Events,
+                                    "No events",
+                                    "This behavior has no events.",
+                                    colors,
+                                );
+                            }
+                            Ok(sheet_view) => {
+                                let names = self.source.behavior_names(frame, sheet_view);
+                                let total = sheet_view.events.events.len();
+                                show_sheet(
+                                    ui,
+                                    self.sheet.as_mut(),
+                                    &mut self.filter,
+                                    &mut self.selected,
+                                    total,
+                                    colors,
+                                    input,
+                                    |ui, (_, index)| {
+                                        if let Some(ev) = sheet_view.events.events.get(index)
+                                            && ui.button("Copy event").clicked()
+                                        {
+                                            commands.push(Command::Copy {
+                                                text: format_event(&names, ev),
+                                                what: "event",
+                                            });
+                                            ui.close();
+                                        }
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
             });
@@ -386,8 +494,7 @@ fn show_sheet(
     ui.add_space(space::XS);
 
     if sheet.is_empty() {
-        let detail = "No event mentions this text.";
-        widgets::empty_state(ui, Icon::Search, "No matches", detail, colors);
+        widgets::no_matches(ui, filter, "events", colors);
         return;
     }
     if let Some(chosen) = sheet.show_with(ui, colors, input, *selected, context_menu) {

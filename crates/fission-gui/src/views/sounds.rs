@@ -31,7 +31,7 @@ impl Sounds {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button("Export all…")
+                        .add_enabled(!cx.exporting, egui::Button::new("Export all…"))
                         .on_hover_text("Export every sound effect to a folder")
                         .clicked()
                     {
@@ -52,8 +52,7 @@ impl Sounds {
                 .filter(|e| widgets::matches(&e.name, &needle))
                 .collect();
             if shown.is_empty() {
-                let detail = "No sound has this in its name.";
-                widgets::empty_state(ui, Icon::Search, "No matches", detail, cx.colors);
+                widgets::no_matches(ui, &mut self.filter, "sounds", cx.colors);
                 return;
             }
             self::list(ui, cx, &shown);
@@ -108,7 +107,7 @@ fn actions(ui: &mut Ui, cx: &mut Cx<'_>, entries: &[SoundEntry]) {
     let tip = command::EXPORT.tooltip(ui.ctx());
     let export =
         ui.button("Export").on_hover_text(tip).clicked() || cx.input.take(ViewCommand::Export);
-    let references = ui.button("References").clicked();
+    let references = ui.button("Find references").clicked();
     let play = ui.button("Play").clicked();
     let Some(entry) = cx.place.sound.and_then(|i| entries.get(i)) else {
         return;

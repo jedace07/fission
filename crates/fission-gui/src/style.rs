@@ -48,6 +48,7 @@ pub mod size {
     pub const TOOLBAR: f32 = 52.0;
     pub const STATUS_BAR: f32 = 28.0;
     pub const SIDEBAR: f32 = 208.0;
+    pub const SIDEBAR_COLLAPSED: f32 = 52.0;
     pub const LIST: f32 = 264.0;
     pub const INSPECTOR: f32 = 288.0;
     pub const ROW: f32 = 30.0;
@@ -76,5 +77,4 @@ pub mod motion {
     /// Closing is quicker than opening so dismissed elements get out of the way.
     pub const FADE_OUT: f32 = 0.1;
     pub const NOTICE: Duration = Duration::from_millis(2500);
-    pub const ERROR_NOTICE: Duration = Duration::from_secs(6);
 }

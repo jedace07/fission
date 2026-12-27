@@ -27,19 +27,33 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                     let has_assets = !cx.project.image_entries().is_empty()
                         || !cx.project.sound_entries().is_empty()
                         || !cx.project.shaders().is_empty();
+                    let export_btn = egui::Button::new("Export all assets…")
+                        .fill(theme::mix(
+                            cx.colors.panel,
+                            cx.colors.accent,
+                            if cx.colors.dark { 0.20 } else { 0.28 },
+                        ))
+                        .stroke(Stroke::new(1.0, cx.colors.accent.gamma_multiply(0.65)));
                     if ui
-                        .add_enabled(has_assets, egui::Button::new("Export all assets…"))
-                        .on_hover_text("Export all images, sounds, and shaders to a folder")
+                        .add_enabled(has_assets && !cx.exporting, export_btn)
+                        .on_hover_text(
+                            "Export all images, sounds, and shaders to a folder (use Animations to export GIFs)",
+                        )
                         .clicked()
                     {
                         cx.commands.push(Command::Export(Export::AllAssets));
                     }
-                    let button = egui::Button::new("Save as project");
+                    ui.add_space(space::SM);
+                    let button = egui::Button::new("Save as .mfa (experimental)");
                     let shortcut = crate::command::SAVE_PROJECT.shortcut_text(ui.ctx());
-                    if ui.add_enabled(!cx.building, button).on_hover_text(shortcut).clicked() {
+                    if ui
+                        .add_enabled(!cx.building, button)
+                        .on_hover_text(format!("Reconstruct a Fusion .mfa project · {shortcut}"))
+                        .clicked()
+                    {
                         cx.commands.push(Command::SaveProject);
                     }
-                    let warning = "Experimental. Nobody has opened a rebuilt project in the Fusion editor yet.";
+                    let warning = "Rebuilt .mfa files have not yet been verified in the Fusion editor.";
                     widgets::hint(ui, warning, cx.colors);
                 });
                 ui.add_space(space::XL);

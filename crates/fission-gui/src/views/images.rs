@@ -34,6 +34,9 @@ impl Default for Images {
 impl Images {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let count = cx.project.image_entries().len();
+        if cx.place.image.is_none() && count > 0 {
+            cx.place.image = Some(0);
+        }
         super::list_panel(ui, cx, |ui, cx| {
             ui.horizontal(|ui| {
                 let title = format!("Images ({})", widgets::count(count));
@@ -41,7 +44,7 @@ impl Images {
                 if count > 0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button("Export all…")
+                            .add_enabled(!cx.exporting, egui::Button::new("Export all…").small())
                             .on_hover_text("Export every image as PNG to a folder")
                             .clicked()
                         {

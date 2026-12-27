@@ -37,6 +37,7 @@ pub enum Outcome {
         id: u64,
         path: PathBuf,
         error: String,
+        not_found: bool,
     },
     Opened {
         id: u64,
@@ -45,6 +46,7 @@ pub enum Outcome {
         took: Duration,
     },
     Built(Result<Option<(PathBuf, Vec<String>)>, String>),
+    ExportStarted(&'static str),
     Saved(PathBuf),
     Exported(String),
     Failed(String),
@@ -133,11 +135,15 @@ impl Jobs {
                         path,
                         took: start.elapsed(),
                     },
-                    Err(error) => Outcome::OpenFailed {
-                        id,
-                        path,
-                        error: error.to_string(),
-                    },
+                    Err(error) => {
+                        let not_found = !path.exists();
+                        Outcome::OpenFailed {
+                            id,
+                            path,
+                            error: error.to_string(),
+                            not_found,
+                        }
+                    }
                 });
             }
             Some(match Project::open(&path) {
@@ -147,11 +153,15 @@ impl Jobs {
                     path,
                     took: start.elapsed(),
                 },
-                Err(error) => Outcome::OpenFailed {
-                    id,
-                    path,
-                    error: error.to_string(),
-                },
+                Err(error) => {
+                    let not_found = !path.exists();
+                    Outcome::OpenFailed {
+                        id,
+                        path,
+                        error: error.to_string(),
+                        not_found,
+                    }
+                }
             })
         });
         id
@@ -160,9 +170,16 @@ impl Jobs {
     /// Validates `export`, asks where to put it, encodes the payload, and writes it atomically.
     pub fn export(&self, project: &Arc<Project>, export: Export) {
         let project = Arc::clone(project);
+        let sender = self.sender.clone();
+        let ctx = self.ctx.clone();
         self.run(move || {
+            let notify_start = || {
+                let _ = sender.send(Outcome::ExportStarted(export_status_label(export)));
+                ctx.request_repaint();
+            };
             if let Some(title) = folder_export_title(export) {
                 let folder = rfd::FileDialog::new().set_title(title).pick_folder()?;
+                notify_start();
                 return Some(match export_to_folder(&project, export, &folder) {
                     Ok(summary) => Outcome::Exported(summary),
                     Err(error) => Outcome::Failed(format!("Couldn't export: {error}")),
@@ -176,6 +193,7 @@ impl Jobs {
                 .set_title("Save as")
                 .set_file_name(prepared.file_name())
                 .save_file()?;
+            notify_start();
             let data = match prepared.encode(&project) {
                 Ok(data) => data,
                 Err(error) => return Some(Outcome::Failed(format!("Couldn't export: {error}"))),
@@ -278,6 +296,23 @@ impl PreparedExport {
     }
 }
 
+const fn export_status_label(export: Export) -> &'static str {
+    match export {
+        Export::AllAssets => "Exporting all assets…",
+        Export::AllImages => "Exporting all images…",
+        Export::AllSounds => "Exporting all sounds…",
+        Export::ObjectAnimations { .. } => "Exporting object animations…",
+        Export::AnimationGif { .. } => "Encoding animated GIF…",
+        Export::AnimationSheet { .. } => "Encoding sprite sheet…",
+        Export::AnimationFrames { .. } => "Exporting animation frames…",
+        Export::Image(_) => "Exporting image…",
+        Export::Sound(_) => "Exporting sound…",
+        Export::Events(_) => "Exporting events…",
+        Export::Shader(_) => "Exporting shader…",
+        Export::Chunk(_) => "Exporting chunk…",
+    }
+}
+
 const fn folder_export_title(export: Export) -> Option<&'static str> {
     match export {
         Export::AnimationFrames { .. } => Some("Choose folder for animation frames"),
@@ -370,6 +405,7 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
                 .app_header()
                 .map_or(60.0, |h| h.frame_rate.max(1) as f32);
             let mut exported = 0usize;
+            let mut skipped = 0usize;
             for seq in animations {
                 for dir in &seq.directions {
                     let frames: Vec<DecodedImage> = dir
@@ -379,6 +415,7 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
                         .filter(|img| img.width > 0 && img.height > 0)
                         .collect();
                     if frames.is_empty() {
+                        skipped += 1;
                         continue;
                     }
                     let gif = encode_animation_gif(&frames, dir.max_speed, dir.repeat, rate)
@@ -388,47 +425,64 @@ fn export_to_folder(project: &Project, export: Export, folder: &Path) -> Result<
                     exported += 1;
                 }
             }
-            Ok(format!(
-                "Exported {exported} animations to {}",
-                name(folder)
+            Ok(format_skipped(
+                format!("Exported {exported} animations to {}", name(folder)),
+                skipped,
             ))
         }
         Export::AllImages => {
-            let exported = export_all_images(project, folder)?;
-            Ok(format!("Exported {exported} images to {}", name(folder)))
+            let (exported, skipped) = export_all_images(project, folder)?;
+            Ok(format_skipped(
+                format!("Exported {exported} images to {}", name(folder)),
+                skipped,
+            ))
         }
         Export::AllSounds => {
-            let exported = export_all_sounds(project, folder)?;
-            Ok(format!("Exported {exported} sounds to {}", name(folder)))
+            let (exported, skipped) = export_all_sounds(project, folder)?;
+            Ok(format_skipped(
+                format!("Exported {exported} sounds to {}", name(folder)),
+                skipped,
+            ))
         }
         Export::AllAssets => {
-            let images = if project.image_entries().is_empty() {
-                0
+            let (images, skipped_images) = if project.image_entries().is_empty() {
+                (0, 0)
             } else {
                 export_all_images(project, &folder.join("images"))?
             };
-            let sounds = if project.sound_entries().is_empty() {
-                0
+            let (sounds, skipped_sounds) = if project.sound_entries().is_empty() {
+                (0, 0)
             } else {
                 export_all_sounds(project, &folder.join("sounds"))?
             };
-            let shaders = if project.shaders().is_empty() {
-                0
+            let (shaders, skipped_shaders) = if project.shaders().is_empty() {
+                (0, 0)
             } else {
                 export_all_shaders(project, &folder.join("shaders"))?
             };
-            Ok(format!(
-                "Exported {images} images, {sounds} sounds, {shaders} shaders to {}",
-                name(folder)
+            Ok(format_skipped(
+                format!(
+                    "Exported {images} images, {sounds} sounds, {shaders} shaders to {}",
+                    name(folder)
+                ),
+                skipped_images + skipped_sounds + skipped_shaders,
             ))
         }
         _ => Err("expected a folder export".into()),
     }
 }
 
-fn export_all_images(project: &Project, folder: &Path) -> Result<usize, String> {
+fn format_skipped(summary: String, skipped: usize) -> String {
+    if skipped == 0 {
+        summary
+    } else {
+        format!("{summary} ({skipped} skipped)")
+    }
+}
+
+fn export_all_images(project: &Project, folder: &Path) -> Result<(usize, usize), String> {
     let protected = project.protected_paths();
-    let mut exported = 0usize;
+    let (mut exported, mut skipped) = (0usize, 0usize);
     for entry in project.image_entries() {
         if let Ok(image) = project.decode_image_by_index(entry.index)
             && let Ok(png) = image.to_png_bytes()
@@ -436,28 +490,32 @@ fn export_all_images(project: &Project, folder: &Path) -> Result<usize, String> 
             let path = folder.join(format!("{:05}.png", image.handle));
             write_file_atomic(&path, &png, &protected, true).map_err(|e| e.to_string())?;
             exported += 1;
+        } else {
+            skipped += 1;
         }
     }
-    Ok(exported)
+    Ok((exported, skipped))
 }
 
-fn export_all_sounds(project: &Project, folder: &Path) -> Result<usize, String> {
+fn export_all_sounds(project: &Project, folder: &Path) -> Result<(usize, usize), String> {
     let protected = project.protected_paths();
-    let mut exported = 0usize;
+    let (mut exported, mut skipped) = (0usize, 0usize);
     for entry in project.sound_entries() {
         if let Ok(sound) = project.decode_sound_by_index(entry.index) {
             let file = sound_export_name(sound.handle, &sound.name, sound.extension);
             write_file_atomic(&folder.join(file), &sound.data, &protected, true)
                 .map_err(|e| e.to_string())?;
             exported += 1;
+        } else {
+            skipped += 1;
         }
     }
-    Ok(exported)
+    Ok((exported, skipped))
 }
 
-fn export_all_shaders(project: &Project, folder: &Path) -> Result<usize, String> {
+fn export_all_shaders(project: &Project, folder: &Path) -> Result<(usize, usize), String> {
     let protected = project.protected_paths();
-    let mut exported = 0usize;
+    let (mut exported, mut skipped) = (0usize, 0usize);
     for shader in project.shaders() {
         let stem = shader.export_stem();
         let mut wrote = false;
@@ -483,9 +541,11 @@ fn export_all_shaders(project: &Project, folder: &Path) -> Result<usize, String>
         }
         if wrote {
             exported += 1;
+        } else {
+            skipped += 1;
         }
     }
-    Ok(exported)
+    Ok((exported, skipped))
 }
 
 /// Validates the target index and computes the suggested filename before opening the save dialog.

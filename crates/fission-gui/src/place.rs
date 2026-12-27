@@ -39,19 +39,32 @@ impl Section {
         Self::Chunks,
     ];
 
-    /// Pressed with Ctrl to open the first ten sections in [`ALL`](Self::ALL).
-    pub const KEYS: [Key; 10] = [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-        Key::Num9,
-        Key::Num0,
-    ];
+    /// Key pressed with Ctrl to open this section.
+    pub const fn key(self) -> Key {
+        match self {
+            Self::Overview => Key::Num1,
+            Self::Frames => Key::Num2,
+            Self::Objects => Key::Num3,
+            Self::Globals => Key::Num4,
+            Self::Extensions => Key::Num5,
+            Self::Images => Key::Num6,
+            Self::Animations => Key::Num7,
+            Self::Sounds => Key::Num8,
+            Self::Shaders => Key::Num9,
+            Self::References => Key::Num0,
+            Self::Chunks => Key::B,
+        }
+    }
+
+    /// Group caption rendered above the first item of each sidebar group.
+    pub const fn group_heading(self) -> Option<&'static str> {
+        match self {
+            Self::Overview => Some("Project"),
+            Self::Images => Some("Assets"),
+            Self::References => Some("Inspect"),
+            _ => None,
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {

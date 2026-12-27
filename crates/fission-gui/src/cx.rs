@@ -18,6 +18,7 @@ use crate::theme::Colors;
 
 pub struct Cx<'a> {
     pub building: bool,
+    pub exporting: bool,
     pub project: &'a Project,
     pub usage: &'a Usage,
     pub images: &'a mut ImageStore,

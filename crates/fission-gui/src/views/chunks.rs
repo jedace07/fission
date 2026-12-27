@@ -27,6 +27,9 @@ impl Chunks {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx<'_>) {
         let project = cx.project;
         let chunks = project.package().chunks();
+        if cx.place.chunk.is_none() && !chunks.is_empty() {
+            cx.place.chunk = Some(0);
+        }
         super::list_panel(ui, cx, |ui, cx| {
             widgets::caption(ui, &format!("Chunks ({})", chunks.len()), cx.colors);
             let outcome = widgets::list(
@@ -63,7 +66,7 @@ impl Chunks {
                 widgets::badge(ui, &offset, cx.colors);
             },
             |ui, cx| {
-                if super::requested(ui, cx, Icon::Save, &command::EXPORT, ViewCommand::Export) {
+                if super::header_action(ui, cx, "Export", &command::EXPORT, ViewCommand::Export) {
                     cx.commands.push(Command::Export(Export::Chunk(index)));
                 }
             },

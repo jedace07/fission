@@ -8,11 +8,10 @@ use eframe::egui::{self, RichText, Ui};
 use fission_core::ast::{Animation, ObjectInfo, ObjectVisual};
 use fission_core::format::animation_name;
 
-use crate::command::{Command, Export};
 use crate::cx::Cx;
 use crate::icons::Icon;
 use crate::sprites::SpriteViewer;
-use crate::style::{space, text};
+use crate::style::text;
 use crate::widgets::{self, Row};
 
 #[derive(Default)]
@@ -101,6 +100,10 @@ impl Animations {
             .copied()
             .filter(|(o, _)| widgets::matches(&o.name, &needle))
             .collect();
+        if shown.is_empty() {
+            widgets::no_matches(ui, &mut self.filter, "animated objects", colors);
+            return;
+        }
         let selected = cx
             .place
             .animation_object
@@ -119,7 +122,8 @@ impl Animations {
                     .flat_map(|a| &a.directions)
                     .map(|d| d.frames.len())
                     .sum();
-                let meta = format!("{} anims · {frames} fr", animations.len());
+                let anims = widgets::counted(animations.len(), "anim");
+                let meta = format!("{anims} · {frames} fr");
                 Row::new(&object.name, meta).icon(Icon::Play)
             },
         );
@@ -136,78 +140,8 @@ impl Animations {
         animations: &[Animation],
     ) {
         let colors = cx.colors;
-        let active_seq = self
-            .viewer
-            .selection(cx.project, object.handle, animations)
-            .map(|(seq_idx, dir_idx, current_image)| {
-                let sequence = &animations[seq_idx];
-                let direction = &sequence.directions[dir_idx];
-
-                widgets::section(ui, "Export", colors, |ui| {
-                    ui.spacing_mut().item_spacing.y = space::XS;
-                    if super::wide_button(ui, Icon::Save, "Export as GIF…").clicked() {
-                        cx.commands.push(Command::Export(Export::AnimationGif {
-                            object: object.handle,
-                            sequence: seq_idx,
-                            direction: dir_idx,
-                        }));
-                    }
-                    if super::wide_button(ui, Icon::Image, "Export sprite sheet (PNG)…").clicked()
-                    {
-                        cx.commands.push(Command::Export(Export::AnimationSheet {
-                            object: object.handle,
-                            sequence: seq_idx,
-                            direction: dir_idx,
-                        }));
-                    }
-                    if super::wide_button(ui, Icon::Open, "Export frames (PNGs)…").clicked() {
-                        cx.commands.push(Command::Export(Export::AnimationFrames {
-                            object: object.handle,
-                            sequence: seq_idx,
-                            direction: dir_idx,
-                        }));
-                    }
-                    if let Some(image) = current_image
-                        && super::wide_button(ui, Icon::Save, "Export current frame (PNG)…")
-                            .clicked()
-                    {
-                        cx.commands.push(Command::Export(Export::Image(image)));
-                    }
-                    ui.add_space(space::XS);
-                    if super::wide_button(ui, Icon::Play, "Export all of object (GIFs)…").clicked()
-                    {
-                        cx.commands.push(Command::Export(Export::ObjectAnimations {
-                            object: object.handle,
-                        }));
-                    }
-                });
-
-                widgets::section(ui, "Sequence", colors, |ui| {
-                    widgets::property_grid(ui, "animation_props", |ui| {
-                        widgets::property(ui, "Animation", animation_name(sequence.index), colors);
-                        widgets::property(ui, "Direction", direction.direction.to_string(), colors);
-                        widgets::property(ui, "Frames", direction.frames.len().to_string(), colors);
-                        widgets::property(
-                            ui,
-                            "Speed",
-                            if direction.min_speed == direction.max_speed {
-                                direction.max_speed.to_string()
-                            } else {
-                                format!("{}–{}", direction.min_speed, direction.max_speed)
-                            },
-                            colors,
-                        );
-                        let repeat = match direction.repeat {
-                            0 => format!("Loops (back to {})", direction.back_to + 1),
-                            1 => "Once".to_owned(),
-                            n => format!("{n} times"),
-                        };
-                        widgets::property(ui, "Repeat", repeat, colors);
-                    });
-                });
-
-                seq_idx
-            });
+        let selection = self.viewer.selection(cx.project, object.handle, animations);
+        let active_seq = selection.map(|(seq_idx, _, _)| seq_idx);
 
         widgets::section(ui, "Sequences", colors, |ui| {
             for (i, seq) in animations.iter().enumerate() {
@@ -231,5 +165,34 @@ impl Animations {
                 }
             }
         });
+
+        if let Some((seq_idx, dir_idx, _)) = selection {
+            let sequence = &animations[seq_idx];
+            let direction = &sequence.directions[dir_idx];
+
+            widgets::section(ui, "Sequence details", colors, |ui| {
+                widgets::property_grid(ui, "animation_props", |ui| {
+                    widgets::property(ui, "Animation", animation_name(sequence.index), colors);
+                    widgets::property(ui, "Direction", direction.direction.to_string(), colors);
+                    widgets::property(ui, "Frames", direction.frames.len().to_string(), colors);
+                    widgets::property(
+                        ui,
+                        "Speed",
+                        if direction.min_speed == direction.max_speed {
+                            direction.max_speed.to_string()
+                        } else {
+                            format!("{}–{}", direction.min_speed, direction.max_speed)
+                        },
+                        colors,
+                    );
+                    let repeat = match direction.repeat {
+                        0 => format!("Loops (back to {})", direction.back_to + 1),
+                        1 => "Once".to_owned(),
+                        n => format!("{n} times"),
+                    };
+                    widgets::property(ui, "Repeat", repeat, colors);
+                });
+            });
+        }
     }
 }

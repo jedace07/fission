@@ -34,7 +34,6 @@ path = [
     "crates/fission-gui/assets/icons/lucide/chevron-down.svg",
     "crates/fission-gui/assets/icons/lucide/chevron-right.svg",
     "crates/fission-gui/assets/icons/lucide/crosshair.svg",
-    "crates/fission-gui/assets/icons/lucide/download.svg",
     "crates/fission-gui/assets/icons/lucide/hash.svg",
     "crates/fission-gui/assets/icons/lucide/minus.svg",
     "crates/fission-gui/assets/icons/lucide/plus.svg",

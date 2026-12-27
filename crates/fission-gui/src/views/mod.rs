@@ -58,9 +58,11 @@ impl Views {
 
 /// The list beside the main content of most views.
 fn list_panel(ui: &mut Ui, cx: &mut Cx<'_>, add_contents: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
+    let narrow = ui.ctx().content_rect().width() < 1160.0;
+    let default = if narrow { 216.0 } else { size::LIST };
     egui::Panel::left(("list", cx.place.section.label()))
-        .default_size(size::LIST)
-        .size_range(180.0..=520.0)
+        .default_size(default)
+        .size_range(160.0..=520.0)
         .resizable(true)
         .frame(
             egui::Frame::new()
@@ -72,9 +74,11 @@ fn list_panel(ui: &mut Ui, cx: &mut Cx<'_>, add_contents: impl FnOnce(&mut Ui, &
 
 /// The column of details to the right of a canvas.
 fn inspector(ui: &mut Ui, cx: &mut Cx<'_>, add_contents: impl FnOnce(&mut Ui, &mut Cx<'_>)) {
+    let narrow = ui.ctx().content_rect().width() < 1160.0;
+    let default = if narrow { 240.0 } else { size::INSPECTOR };
     egui::Panel::right(("inspector", cx.place.section.label()))
-        .default_size(size::INSPECTOR)
-        .size_range(220.0..=520.0)
+        .default_size(default)
+        .size_range(200.0..=520.0)
         .resizable(true)
         .frame(
             egui::Frame::new()
@@ -135,15 +139,16 @@ fn stage(ui: &mut Ui, cx: &mut Cx<'_>, add_contents: impl FnOnce(&mut Ui, &mut C
         .show(ui, |ui| add_contents(ui, cx));
 }
 
-/// Whether a button or the shortcut of `action` was used.
-fn requested(
+/// A labeled header action button wired to its keyboard shortcut.
+fn header_action(
     ui: &mut Ui,
     cx: &mut Cx<'_>,
-    icon: Icon,
+    label: &str,
     action: &Action,
     command: ViewCommand,
 ) -> bool {
-    let clicked = icons::button(ui, icon, &action.tooltip(ui.ctx()), false).clicked();
+    let tip = action.tooltip(ui.ctx());
+    let clicked = ui.button(label).on_hover_text(tip).clicked();
     cx.input.take(command) || clicked
 }
 

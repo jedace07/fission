@@ -78,13 +78,18 @@ impl Frames {
 
     fn sheet_actions(ui: &mut Ui, cx: &mut Cx<'_>, frame: &Frame) {
         ui.add_space(space::SM);
-        if super::requested(ui, cx, Icon::Save, &command::EXPORT, ViewCommand::Export) {
+        if super::header_action(ui, cx, "Export", &command::EXPORT, ViewCommand::Export) {
             cx.commands
                 .push(Command::Export(Export::Events(frame.index)));
         }
         // Copies the selected event, or the whole sheet when none is.
         let selected = cx.place.event.and_then(|e| frame.events.events.get(e));
-        if super::requested(ui, cx, Icon::Copy, &command::COPY, ViewCommand::Copy) {
+        let copy_label = if selected.is_some() {
+            "Copy event"
+        } else {
+            "Copy sheet"
+        };
+        if super::header_action(ui, cx, copy_label, &command::COPY, ViewCommand::Copy) {
             if let Some(event) = selected {
                 super::copy(cx, format_event(cx.project, event), "event");
             } else {
@@ -127,14 +132,21 @@ impl Frames {
         ui.add_space(space::XS);
 
         if sheet.is_empty() && !frame.events.events.is_empty() {
-            let detail = "No event mentions this text.";
-            widgets::empty_state(ui, Icon::Search, "No matches", detail, cx.colors);
+            widgets::no_matches(ui, filter, "events", cx.colors);
             return;
         }
         if frame.events.events.is_empty() {
             let detail = "This frame has no events.";
-            widgets::empty_state(ui, Icon::Events, "Nothing happens here", detail, cx.colors);
+            widgets::empty_state(ui, Icon::Events, "No events", detail, cx.colors);
             return;
+        }
+        if cx.place.event.is_some() {
+            widgets::hint(
+                ui,
+                "Right-click an event to jump to its objects, or press Esc to clear selection.",
+                cx.colors,
+            );
+            ui.add_space(space::XS);
         }
         let selected = cx.place.event.map(|e| (frame.index, e));
         if let Some((_, event)) = sheet.show(ui, cx, selected) {
@@ -212,6 +224,10 @@ impl Frames {
         let shown: Vec<usize> = (0..frame.instances.len())
             .filter(|i| widgets::matches(instance_name(project, frame, *i), &needle))
             .collect();
+        if shown.is_empty() && !frame.instances.is_empty() {
+            widgets::no_matches(ui, &mut self.object_filter, "objects", colors);
+            return;
+        }
         let selected = cx
             .place
             .instance

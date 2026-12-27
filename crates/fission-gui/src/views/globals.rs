@@ -8,7 +8,7 @@ use eframe::egui::Ui;
 
 use crate::command::ViewCommand;
 use crate::cx::Cx;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::place::QueryKind;
 use crate::views::objects::scalar;
 use crate::widgets::{self, Row};
@@ -53,7 +53,13 @@ impl Globals {
             .filter(|e| widgets::matches(&e.name, &needle) || widgets::matches(&e.value, &needle))
             .collect();
 
+        let has_any = !project.global_values().is_empty() || !project.global_strings().is_empty();
         super::body(ui, cx, |ui, cx| {
+            if !has_any {
+                let detail = "This project has no global values or strings.";
+                widgets::empty_state(ui, Icon::Variable, "No globals", detail, cx.colors);
+                return;
+            }
             ui.set_max_width(980.0);
             let selected = self
                 .selected
@@ -62,13 +68,14 @@ impl Globals {
                 ui.with_layout(
                     eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
                     |ui| {
-                        let tooltip = "Find references to the selection";
-                        let button = ui.add_enabled_ui(selected.is_some(), |ui| {
-                            icons::button(ui, Icon::References, tooltip, false).clicked()
-                        });
-                        if button.inner
-                            && let Some(row) = selected
-                        {
+                        let clicked = ui
+                            .add_enabled(
+                                selected.is_some(),
+                                eframe::egui::Button::new("Find references"),
+                            )
+                            .on_hover_text("Find events referencing the selected global")
+                            .clicked();
+                        if clicked && let Some(row) = selected {
                             open(cx, &shown[row]);
                         }
                         let hint = "Filter by name or contents";
@@ -77,8 +84,7 @@ impl Globals {
                 );
             });
             if shown.is_empty() {
-                let detail = "No global value or string to show.";
-                widgets::empty_state(ui, Icon::Variable, "Nothing here", detail, cx.colors);
+                widgets::no_matches(ui, &mut self.filter, "globals", cx.colors);
                 return;
             }
             if cx.input.take(ViewCommand::Deselect) {

@@ -21,7 +21,8 @@ const HOVER_GRACE: Duration = Duration::from_millis(800);
 struct Notice {
     message: String,
     is_error: bool,
-    until: Instant,
+    /// `None` keeps error notices visible until the user dismisses them.
+    until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -31,18 +32,18 @@ pub struct Notices {
 
 impl Notices {
     pub fn info(&mut self, message: impl Into<String>) {
-        self.set(message.into(), false, motion::NOTICE);
+        self.current = Some(Notice {
+            message: message.into(),
+            is_error: false,
+            until: Some(Instant::now() + motion::NOTICE),
+        });
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
-        self.set(message.into(), true, motion::ERROR_NOTICE);
-    }
-
-    fn set(&mut self, message: String, is_error: bool, duration: Duration) {
         self.current = Some(Notice {
-            message,
-            is_error,
-            until: Instant::now() + duration,
+            message: message.into(),
+            is_error: true,
+            until: None,
         });
     }
 
@@ -51,7 +52,7 @@ impl Notices {
             return;
         };
         let now = Instant::now();
-        let visible = now < notice.until;
+        let visible = notice.until.is_none_or(|until| now < until);
         let opacity = widgets::fade_out(ctx, Id::unique("notice_fade"), visible);
         if opacity <= 0.0 {
             self.current = None;
@@ -66,17 +67,35 @@ impl Notices {
                 ui.multiply_opacity(opacity);
                 show_frame(ui, notice, colors)
             });
-        if area.inner {
-            notice.until = now;
-        } else if visible && area.response.contains_pointer() {
-            notice.until = notice.until.max(now + HOVER_GRACE);
+        match area.inner {
+            NoticeAction::Dismiss => notice.until = Some(now),
+            NoticeAction::Copy => {
+                ctx.copy_text(notice.message.clone());
+                self.info("Copied error message");
+                return;
+            }
+            NoticeAction::None => {
+                if visible
+                    && let Some(until) = &mut notice.until
+                    && area.response.contains_pointer()
+                {
+                    *until = (*until).max(now + HOVER_GRACE);
+                }
+            }
         }
-        ctx.request_repaint_after(notice.until.saturating_duration_since(now));
+        if let Some(until) = notice.until {
+            ctx.request_repaint_after(until.saturating_duration_since(now));
+        }
     }
 }
 
-/// Returns whether the notice was dismissed.
-fn show_frame(ui: &mut egui::Ui, notice: &Notice, colors: Colors) -> bool {
+enum NoticeAction {
+    None,
+    Copy,
+    Dismiss,
+}
+
+fn show_frame(ui: &mut egui::Ui, notice: &Notice, colors: Colors) -> NoticeAction {
     let border = if notice.is_error {
         colors.error
     } else {
@@ -99,7 +118,13 @@ fn show_frame(ui: &mut egui::Ui, notice: &Notice, colors: Colors) -> bool {
                 }
                 let message = RichText::new(&notice.message).size(text::LABEL);
                 ui.add(egui::Label::new(message).wrap().selectable(true));
-                icons::small_button(ui, Icon::Close, "Dismiss").clicked()
+                if notice.is_error && icons::small_button(ui, Icon::Copy, "Copy error").clicked() {
+                    return NoticeAction::Copy;
+                }
+                if icons::small_button(ui, Icon::Close, "Dismiss").clicked() {
+                    return NoticeAction::Dismiss;
+                }
+                NoticeAction::None
             })
             .inner
         })
