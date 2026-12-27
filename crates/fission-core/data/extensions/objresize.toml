@@ -1,0 +1,6 @@
+extension = "ObjResize.mfx"
+inferred = true
+
+[actions]
+0 = "Select object %0"
+2 = "Resize to %0 by %1"

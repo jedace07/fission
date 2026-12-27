@@ -1,0 +1,5 @@
+extension = "kcpica.mfx"
+inferred = true
+
+[actions]
+0 = "Load picture from %0"

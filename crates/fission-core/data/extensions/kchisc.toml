@@ -1,0 +1,6 @@
+extension = "kchisc.mfx"
+inferred = true
+
+[actions]
+4 = "Set name at %0 to %1"
+5 = "Set score at %0 to %1"

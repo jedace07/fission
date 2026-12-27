@@ -1,0 +1,11 @@
+extension = "ChromaSDK.mfx"
+inferred = true
+
+[actions]
+1 = "Play animation %0 with loop setting %1"
+22 = "Run script text %0"
+23 = "Load script file %0"
+29 = "Set application title to %0"
+30 = "Set application description to %0"
+31 = "Set author to %0"
+32 = "Set author contact to %0"

@@ -1,0 +1,5 @@
+extension = "Android.mfx"
+inferred = true
+
+[actions]
+10 = "Open URL %0"

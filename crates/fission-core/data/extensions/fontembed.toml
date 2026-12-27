@@ -1,0 +1,5 @@
+extension = "fontembed.mfx"
+inferred = true
+
+[actions]
+0 = "Load font from %0"

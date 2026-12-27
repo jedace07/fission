@@ -2,10 +2,6 @@
 
 What is left to do, in order. Decompiling works. All 39 games in the local test set open, and their event sheets decompile. Rebuilding `.mfa` projects works in the desktop app and command line. It is experimental. Both protect the game and its data file.
 
-## 4. Name more extension actions
-
-Some lines still read `Action(37, 158)`, because the extension file has no names or the game does not include it. Add a file to `crates/fission-core/data/extensions/`. The [format notes](format/02-events-and-assets.md#3-ace-names) describe it. Set `inferred = true` when the names come from observed use. `cargo run -p fission-core --example ace_survey -- --unresolved game.exe` looks for actions without names.
-
 ## 5. Open `.mfa` files in more places
 
 Only the command line reads them. The desktop app and the MCP server take a `fission_core::Project`. `fission_mfa::view::ProjectView` presents a project with the types that the event formatter uses, so it is the place to start.

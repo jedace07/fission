@@ -43,6 +43,13 @@ macro_rules! bundled {
 }
 
 const BUNDLED: &[(&str, &str)] = bundled![
+    "chromasdk.toml",
+    "android.toml",
+    "darkscript.toml",
+    "fontembed.toml",
+    "kcpica.toml",
+    "kchisc.toml",
+    "objresize.toml",
     "ini++15.toml",
     "internallist.toml",
     "kcclock.toml",
