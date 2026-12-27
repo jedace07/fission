@@ -16,17 +16,12 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
       - name: Verify tag matches workspace version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -38,9 +33,11 @@ jobs:
             exit 1
           fi
       - run: cargo build --locked --release --workspace --bins
-      - name: Package Linux archive
+      - name: Package Linux artifacts
         if: runner.os == 'Linux'
         run: |
+          cp target/release/fission-gui fission-gui-linux-x64
+          chmod +x fission-gui-linux-x64
           stage="fission-linux-x64"
           mkdir -p "$stage/LICENSES"
           cp target/release/fission target/release/fission-gui target/release/fission-mcp "$stage/"
@@ -48,9 +45,10 @@ jobs:
           cp LICENSES/*.txt "$stage/LICENSES/"
           cp crates/fission-gui/assets/icons/lucide/LICENSE "$stage/LICENSES/LUCIDE-LICENSE.txt"
           tar -czf fission-linux-x64.tar.gz "$stage"
-      - name: Package Windows archive
+      - name: Package Windows artifacts
         if: runner.os == 'Windows'
         run: |
+          Copy-Item target\release\fission-gui.exe fission-gui-windows-x64.exe
           $stage = "fission-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage\LICENSES" | Out-Null
           Copy-Item target\release\fission.exe, target\release\fission-gui.exe, target\release\fission-mcp.exe, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE "$stage\"
@@ -61,6 +59,8 @@ jobs:
         with:
           name: fission-${{ runner.os }}
           path: |
+            fission-gui-linux-x64
+            fission-gui-windows-x64.exe
             fission-*.tar.gz
             fission-*.zip
           if-no-files-found: error
@@ -68,7 +68,7 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -76,8 +76,14 @@ jobs:
         with:
           merge-multiple: true
       - name: Generate SHA-256 checksums
-        run: sha256sum fission-*.tar.gz fission-*.zip > SHA256SUMS.txt
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes fission-*.tar.gz fission-*.zip SHA256SUMS.txt
+        run: sha256sum fission-gui-linux-x64 fission-gui-windows-x64.exe fission-linux-x64.tar.gz fission-windows-x64.zip > SHA256SUMS.txt
+      - run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            fission-gui-linux-x64 \
+            fission-gui-windows-x64.exe \
+            fission-linux-x64.tar.gz \
+            fission-windows-x64.zip \
+            SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

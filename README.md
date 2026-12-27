@@ -6,10 +6,10 @@ Fission inspects and decompiles games made with Clickteam Fusion 2.5 and 2.5+. I
 
 - **Opens large games quickly.** Files are memory-mapped, and images and sounds are decoded only when you ask for them. A 2.3 GB game opens in milliseconds.
 - **Decompiles event sheets.** Groups and child events are nested, and values read like `"Door".AltVal[2] += 5`. Action names come from the built-in objects, from the game's `.mfx` extension files, and from [TOML files](docs/format/02-events-and-assets.md#3-ace-names) you can add yourself.
-- **Extracts assets.** Images are saved as PNG, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC.
+- **Extracts assets.** Static images export as PNG, sprite animations as animated GIF, hotspot-aligned PNG sprite sheets, or PNG frame sequences, sounds as WAV, OGG, or MP3, and shaders as HLSL or compiled DXBC — individually or in bulk.
 - **Finds references.** You can list every event that uses an object, a global value, or a fast loop.
 - **Reads `.mfa` project files.** Open a project in the desktop app to browse, filter, and copy global events, frame sheets, and object behaviors. Top-level CLI commands (`info`, `frames`, `objects`, `events`, `dump`) auto-detect `.mfa` files, and the MCP server supports `list_frames`, `get_frame`, `get_events`, `search_events`, and `get_project_sheet` for projects. An unmodified project is written back byte for byte.
-- **Rebuilds projects from games (experimental).** Use **Save as project** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
+- **Rebuilds projects from games (experimental).** Use **Save as .mfa (experimental)** (Ctrl+Shift+S) on the desktop overview or run `fission mfa build`. Each writes an `.mfa` from a compiled game and lists what was lost. Nobody has opened a rebuilt project in the Fusion editor yet.
 
 The desktop app shows:
 
@@ -31,6 +31,14 @@ The MCP server has 21 tools for the same data. One of them extracts `mmfs2.dll` 
 | `crates/fission-cli` | `fission` | Command line |
 | `crates/fission-mcp` | `fission-mcp` | MCP server over stdio |
 | `crates/fission-gui` | `fission-gui` | Desktop app, made with `egui` |
+
+## Downloads & requirements
+
+Prebuilt binaries are published on [GitHub Releases](https://github.com/jedace07/fission/releases) as standalone portable GUI binaries (`fission-gui-windows-x64.exe`, `fission-gui-linux-x64`) and full archives (`fission-windows-x64.zip`, `fission-linux-x64.tar.gz`) containing `fission`, `fission-gui`, and `fission-mcp`:
+
+- **Windows (x64):** Portable `.exe` — requires the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+- **Linux (x64):** Single portable ELF binary built on **Ubuntu 24.04** (`glibc 2.39+`) with no extra GTK, OpenSSL, or ALSA shared library dependencies. Uses your system OpenGL/Vulkan driver, `xdg-desktop-portal` for file dialogs, and PulseAudio/PipeWire for audio.
+- **Building from source:** Requires **Rust 1.96+** (installed via [`rustup`](https://rustup.rs); distro-packaged `rustc` on Ubuntu 24.04 is older than Rust 2024 edition).
 
 ## Quick start
 
