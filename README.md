@@ -105,8 +105,6 @@ The file formats are described in [`docs/format/`](docs/format/):
 - [`02-events-and-assets.md`](docs/format/02-events-and-assets.md)
 - [`03-project-files.md`](docs/format/03-project-files.md)
 
-[`docs/roadmap.md`](docs/roadmap.md) lists what is left to do.
-
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, and compliant with [REUSE 3.3](REUSE.toml). The GUI's icons are from [Lucide](https://lucide.dev), under the [ISC / MIT licenses](crates/fission-gui/assets/icons/lucide/LICENSE).
